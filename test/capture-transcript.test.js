@@ -7,14 +7,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createShadowGraph } from '../src/shadowgraph.js';
 import { createStorage } from '../src/storage.js';
 import { CAPTURE_LIMITS, openTranscript, runCapture } from '../src/capture-hook.js';
 import { mintOriginId } from '../src/scope.js';
-import { privilegedBindProject, privilegedRecordCapture, privilegedRecordSelfEvent, privilegedRecordTranscript, privilegedSnapshot, privilegedValidate } from '../src/internal/snapshot.js';
+import { privilegedBindProject, privilegedDeleteCapture, privilegedRecordCapture, privilegedRecordSelfEvent, privilegedRecordTranscript, privilegedSnapshot, privilegedValidate } from '../src/internal/snapshot.js';
 import { TRANSCRIPT_GAP_REASONS, TRANSCRIPT_LINE_BYTES, lastLineEnd, transcriptEntry, transcriptLines } from '../src/internal/transcript.js';
 import { DELIVERY_FRAME, deliveryEndLine } from '../src/internal/delivery-marker.js';
 import { attachLedgerView } from '../src/internal/deletion-knowledge.js';
@@ -421,7 +421,7 @@ test('re-activating capture re-anchors the cursor: nothing written while capture
   assert.equal(k.session().cursor.activatedAt, reactivated);
 });
 
-test('a session that leaves its project stops being read for good, and a cursor never reads under another project', () => {
+test('a session that leaves its project stops being read until it is back, never reads what was written while away, and a cursor never reads under another project', () => {
   for (const elsewhere of ['beta', null]) {
     const k = kernel();
     const file = transcript();
@@ -430,18 +430,39 @@ test('a session that leaves its project stops being read for good, and a cursor 
     file.append(say('a1', 'Work in beta or in no project.'));
     const left = k.step(elsewhere === null ? null : file, { project: elsewhere });
     assert.deepEqual([left.blocked, left.changed], ['session_left_project', true], String(elsewhere));
-    file.append(say('a2', 'Back in alpha.'));
-    assert.equal(k.read(file, 'Stop').changed, false);
-    assert.deepEqual(k.transcribed(), []);
-    const gaps = k.graph.search('', { project: 'alpha' }).completeness.capture.gaps;
+    file.append(say('a2', 'More work while away.'));
+    assert.equal(k.read(file, 'Stop', { project: elsewhere }).changed, false, 'still away: nothing is read');
+    let gaps = k.graph.search('', { project: 'alpha' }).completeness.capture.gaps;
     assert.deepEqual(gaps.map((gap) => [gap.reason, gap.sessions, gap.to]), [['session_left_project', 1, null]]);
     assert.ok(!JSON.stringify(gaps).includes('beta'), 'the gap names no project');
+    // Back in alpha: it reads on from the transcript's end as it is now.
+    const back = k.read(file, 'Stop');
+    assert.deepEqual([back.reanchored, back.ingested], [true, 0]);
+    assert.equal(k.session().cursor.blocked, null);
+    file.append(say('a3', 'Back in alpha.'));
+    k.read(file, 'Stop');
+    assert.deepEqual(k.transcribed(), ['Back in alpha.'], 'nothing written while away is read');
+    gaps = k.graph.search('', { project: 'alpha' }).completeness.capture.gaps;
+    assert.deepEqual(gaps.map((gap) => [gap.reason, gap.sessions, gap.to === null]), [['session_left_project', 1, false]], 'the time away is a closed period');
   }
   // A session another project owns never gets a cursor for this one.
   const k = kernel();
   k.hook('UserPromptSubmit', { text: 'in beta', project: 'beta', source: { hostEventId: 'm1' } });
   assert.equal(k.step(transcript()).changed, false);
   assert.equal(k.session().cursor, undefined);
+});
+
+test('a session stopped while away from its project stops for good once its capture is deleted', () => {
+  const k = kernel();
+  const file = transcript();
+  const item = k.hook('UserPromptSubmit', { text: 'in alpha', source: { hostEventId: 'm1' } });
+  k.step(file);
+  assert.equal(k.step(null, { project: null }).blocked, 'session_left_project');
+  privilegedDeleteCapture(k.graph, { project: 'alpha', id: item.id });
+  assert.equal(k.session().cursor.blocked.reason, 'capture_deleted');
+  file.append(say('a1', 'After the deletion.'));
+  assert.equal(k.read(file, 'Stop').changed, false, 'back in alpha, it still reads nothing');
+  assert.deepEqual(k.transcribed(), []);
 });
 
 test('ShadowGraph\'s own sessions are never read, a self-event only checks the project, and an S-2 mark in a tool call marks that call only', () => {
@@ -1344,10 +1365,20 @@ test('through the hook: re-activating capture re-anchors the cursor, and an even
   await mkdir(elsewhere);
   const bash = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'ls' }, tool_response: 'x' };
   assert.equal(await h.run({ ...bash, tool_use_id: 't9' }, { capture: again, cwd: elsewhere }), 'transcript_stopped');
-  await h.append(say('a2', 'Back in alpha.'));
-  assert.equal(await h.run({ hook_event_name: 'Stop' }, { capture: again }), 'nothing_new');
   assert.equal((await h.cursorOf()).blocked.reason, 'session_left_project');
   assert.equal(await h.run({ ...bash, tool_use_id: 't10' }, { capture: again, cwd: elsewhere }), 'project_unresolved', 'already stopped: nothing more to write');
+  await h.append(say('a2', 'Written while elsewhere.'));
+  // Back in the project: the transcript reads on from its end, and what was written while away is never read.
+  assert.equal(await h.run({ hook_event_name: 'Stop' }, { capture: again }), 'transcript');
+  assert.equal((await h.cursorOf()).blocked, null);
+  await h.append(say('a3', 'Back in alpha.'));
+  assert.equal(await h.run({ hook_event_name: 'Stop' }, { capture: again }), 'transcript');
+  assert.deepEqual((await h.captured()).map(([, text]) => text), ['first', 'Back in alpha.']);
+  // Both events from elsewhere were lost to capture, and each left a content-free marker naming its event.
+  const dropped = join(h.sgHome, 'capture-dropped');
+  const markers = await Promise.all((await readdir(dropped)).map(async (name) => JSON.parse(await readFile(join(dropped, name), 'utf8'))));
+  assert.deepEqual(markers.map((marker) => [marker.reason, marker.event, marker.sessionId]), [['project_unresolved', 'PostToolUse', 'session-1'], ['project_unresolved', 'PostToolUse', 'session-1']]);
+  assert.deepEqual(Object.keys(markers[0]).sort(), ['at', 'event', 'reason', 'sessionId', 'version'], 'no material');
 });
 
 test('through the hook: a refused item still records the cursor, and a slow read stops in time for the commit', async (t) => {

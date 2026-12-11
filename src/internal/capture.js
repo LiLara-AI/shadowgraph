@@ -95,7 +95,7 @@ function ownerIssue(value) {
 
 function sourceIssue(source) {
   if (!isObject(source) || !named(source.event) || !named(source.sessionId)) return 'source names its event and sessionId';
-  for (const key of ['role', 'hostEventId', 'toolCallId']) if (source[key] !== undefined && !nullOr(named)(source[key])) return `source.${key} is null or a non-empty string`;
+  for (const key of ['role', 'hostEventId', 'toolCallId', 'turnId']) if (source[key] !== undefined && !nullOr(named)(source[key])) return `source.${key} is null or a non-empty string`;
   if (source.turnIndex !== undefined && !nullOr(count)(source.turnIndex)) return 'source.turnIndex is null or a non-negative integer';
   return null;
 }

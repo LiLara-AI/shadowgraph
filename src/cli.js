@@ -264,7 +264,7 @@ async function captureFromHook() {
     const capture = await activeCapture();
     if (!capture) return;
     const { activationFile, readHookInput } = await import('./delivery.js');
-    const input = await readHookInput();
+    const input = await readHookInput(process.stdin, { keepPrefix: true });
     const { Worker } = await import('node:worker_threads');
     const worker = new Worker(new URL('./capture-worker.js', import.meta.url), { workerData: { capture, input, deadline, record: activationFile() }, stdout: true, stderr: true });
     clearTimeout(backstop);
