@@ -108,6 +108,27 @@ test('G-5 §9: a line that cannot carry its decisive meaning is delivered as the
   assert.equal(relevant.lines.some((entry) => entry.recordId === long.id), false, 'lines lists the delivered lines only');
 });
 
+test('a bare tool call never establishes relevance; a lesson that carries a reason or an outcome ranks before a memory', () => {
+  const graph = createShadowGraph({ now: () => NOW });
+  // A captured tool call: no result class, no reason, no outcome evidence.
+  const call = graph.addAttempt({ project: 'alpha', solution: 'tool: Edit\ninput.file_path: memory plugin notes\ninput.new_string: retry queue retry queue retry queue', result: 'response.numLines: 2' });
+  const decision = graph.addDecision({ project: 'alpha', title: 'retry queue', chosen: 'exponential backoff' });
+  let { relevant } = graph.context({ project: 'alpha', query: 'retry queue', compact: true });
+  assert.deepEqual(relevant.items.map(idOf), [decision.id]);
+  assert.deepEqual(relevant.byKind, { decision: 1, attempt: 0, memory: 0, fact: 0 });
+  // Matched by nothing but bare tool calls: relevance is not established.
+  relevant = graph.context({ project: 'alpha', query: 'memory plugin notes', compact: true }).relevant;
+  assert.equal(relevant.relevance.established, false);
+  assert.deepEqual(relevant.fallback, { used: true, reason: 'relevance_not_established' });
+  // A failed attempt with a reason ranks before a memory sharing more words.
+  const memory = graph.remember({ project: 'alpha', memoryType: 'note', key: 'backfill lock timeout', text: 'backfill lock timeout in staging backfill lock timeout' }).memory;
+  const failure = graph.addAttempt({ project: 'alpha', solution: 'bulk backfill in one transaction', result: 'failed', resultClass: 'failed', reason: 'table locks held too long' });
+  relevant = graph.context({ project: 'alpha', query: 'backfill lock timeout staging', compact: true }).relevant;
+  assert.deepEqual(relevant.items.map(idOf), [failure.id, memory.id]);
+  assert.ok(relevant.items[0].score < relevant.items[1].score, 'the memory scored higher, and still follows the lesson');
+  assert.ok(!relevant.items.some((item) => idOf(item) === call.id));
+});
+
 test('plan §17.2: the head declares scope, counts, completeness, limitation, processing and expansion before any item', () => {
   const { graph } = fixture();
   graph.remember({ project: 'alpha', memoryType: 'procedure', key: 'deploy checklist', text: 'the deploy checklist lives in the runbook' });

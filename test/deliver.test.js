@@ -449,6 +449,55 @@ test('negative control: a prompt that shares only common words with a record del
   assert.ok(matched.stdout.includes('cache policy'), matched.stdout);
 });
 
+// A captured tool call: no result class, no reason, no outcome evidence. Its
+// input names paths and file text, so it shares words with almost any prompt.
+const toolCall = (graph, solution) => graph.addAttempt({ project: 'app', solution, result: 'response.numLines: 2' });
+
+test('a bare tool call sharing words with a decision is not delivered; the decision is', async (t) => {
+  const { cwd, file } = await workspace(t);
+  let decision, call;
+  await seed(file, (graph) => {
+    call = toolCall(graph, 'tool: Edit\ninput.file_path: notes/memory/MEMORY.md\ninput.new_string: memory plugin decisions failures successes');
+    decision = graph.addDecision({ project: 'app', title: 'memory plugin delivery', chosen: 'deliver decisions with their reasons' });
+  });
+  const { items } = parsed(await run([], { cwd, stdin: hook('UserPromptSubmit', 'memory plugin decisions'), env: { SHADOWGRAPH_FILE: file } }));
+  assert.deepEqual(items.map(idOf), [decision.id]);
+  assert.ok(!items.some((item) => idOf(item) === call.id));
+});
+
+test('a prompt that matches only bare tool calls delivers nothing', async (t) => {
+  const { cwd, file } = await workspace(t);
+  await seed(file, (graph) => {
+    toolCall(graph, 'tool: Grep\ninput.pattern: still owed\ninput.path: memory status file');
+    toolCall(graph, 'tool: Edit\ninput.file_path: memory status file');
+  });
+  silent(await run([], { cwd, stdin: hook('UserPromptSubmit', 'what is still owed in the memory status file?'), env: { SHADOWGRAPH_FILE: file } }));
+});
+
+test('three memories drawn from one long report each carry an excerpt of it, and all three fit the payload', async (t) => {
+  const { cwd, file } = await workspace(t);
+  const statements = ['The export job fails on Windows when the path is longer than 260 characters.',
+    'It only happens when long path support is off in the registry.', 'The export check now reads the long path setting first.'];
+  // As long as a real end-of-turn report, and the same for all three.
+  const report = `${statements.join(' ')} ${Array.from({ length: 16 }, (_, index) => `Step ${index + 1} of the export run wrote its own output file and finished cleanly.`).join(' ')}`;
+  assert.ok(report.length > 1300);
+  await seed(file, (graph) => {
+    for (const [index, text] of statements.entries()) graph.remember({ project: 'app', memoryType: 'episode', key: `report:${index}`, text });
+  });
+  const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+  for (const record of snapshot.records) if (record.kind === 'memory') record.interpretation = { status: 'model_proposed', sourceRef: 'capture-1', sourceText: report, fieldMapping: [], limitation: 'Which statement was selected is a model interpretation.' };
+  await writeFile(file, JSON.stringify(snapshot));
+  const { items, head, text } = parsed(await run([], { cwd, stdin: hook('UserPromptSubmit', 'why does the export fail on long paths?'), env: { SHADOWGRAPH_FILE: file } }));
+  assert.equal(head.delivered, 3, text);
+  assert.equal(head.omittedForSize, 0);
+  for (const item of items) {
+    assert.match(item.line, /^Model-proposed field interpretation, not verified facts; full source context is required before acting; /);
+    assert.match(item.line, /source context excerpt ".*" \(240 of \d+ characters; full text via shadowgraph_expand\)/);
+    assert.ok(!item.line.includes(report), 'the whole report is not repeated on every line');
+    assert.equal(item.requiresExpansion, true);
+  }
+});
+
 test('--hook is inert, reading no input, unless the per-user activation record says delivery is active', async (t) => {
   const { cwd, file, root } = await workspace(t);
   await seed(file, (graph) => graph.addDecision({ project: 'app', title: 'cache policy', chosen: 'redis' }));
