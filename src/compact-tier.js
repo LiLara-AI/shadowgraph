@@ -185,6 +185,24 @@ function reasonPart(record) {
   return `reason ${show(record.reason)} (cause state ${show(state)})`;
 }
 
+// The extractor's source message is the whole report, the same for every
+// record drawn from it, so a line carries only a window of it around the
+// record's own text (or its start when that text is not found there); null
+// when the message is short enough to carry whole.
+const SOURCE_EXCERPT_CHARS = 240;
+function sourceExcerpt(record) {
+  const text = String(record.interpretation?.sourceText ?? '');
+  const source = Array.from(text);
+  if (source.length <= SOURCE_EXCERPT_CHARS) return null;
+  const anchor = [record.text, record.chosen, record.solution, record.title].find(given);
+  const found = anchor ? text.toLowerCase().indexOf(String(anchor).trim().toLowerCase()) : -1;
+  // In characters, not UTF-16 units, so the window never splits one.
+  const at = found < 0 ? -1 : Array.from(text.slice(0, found)).length;
+  const start = at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - SOURCE_EXCERPT_CHARS));
+  const end = start + SOURCE_EXCERPT_CHARS;
+  return { text: `${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: SOURCE_EXCERPT_CHARS, total: source.length };
+}
+
 // Every decisive part of a record's line, in the order the line carries them:
 // [{ name, text }]. Each is rendered whole and is never cut. The record is the
 // one t1Inputs gives, so a link outside the boundary is never rendered.
@@ -193,10 +211,8 @@ export function t1Parts(record) {
   const add = (name, text) => parts.push({ name, text });
   if (record.evidenceIndependence === 'derived_from_delivered_memory') add('evidenceIndependence', 'Derived from delivered memory; not independent corroboration');
   if (record.correction?.status === 'model_proposed') add('correction', `Model-proposed correction relationship, not independently verified${record.correction.applied === false ? `; this later message corrects ${show(record.correction.recordId)}, which nothing closed automatically, so it is still marked current` : ''}; source statement ${show(record.correction.statement)}`);
-  if (record.interpretation?.status === 'model_proposed') {
-    add('interpretation', 'Model-proposed field interpretation, not verified facts; full source context is required before acting');
-    if (record.interpretation.sourceText !== undefined) add('sourceContext', `${record.interpretation.sourceExcerpt ? 'source excerpt' : 'full source context'} ${show(record.interpretation.sourceText)}`);
-  }
+  const interpreted = record.interpretation?.status === 'model_proposed';
+  if (interpreted) add('interpretation', 'Model-proposed field interpretation, not verified facts; full source context is required before acting');
   if (sourceUnavailable(record)) add('sourceAvailability', 'cited source unavailable; recorded verification retained');
   if (record.kind === 'decision') {
     add('title', `Decision ${show(record.title)}`);
@@ -233,6 +249,12 @@ export function t1Parts(record) {
     if (window) add('validity', `valid from ${window.validFrom == null ? 'an unrecorded time' : instant(window.validFrom)} until ${window.validTo == null ? 'no recorded end' : instant(window.validTo)}`);
   }
   if (record.supersededBy != null) add('supersededBy', `superseded by ${ident(record.supersededBy)}`);
+  // After the record's own parts, so a line that cannot hold it keeps them.
+  // A source removed by a deletion leaves no context line; a turn record's source is already an excerpt of its turn.
+  if (interpreted && record.interpretation.sourceText !== undefined) {
+    const excerpt = sourceExcerpt(record);
+    add('sourceContext', excerpt ? `source context excerpt ${show(excerpt.text)} (${excerpt.shown} of ${excerpt.total} characters; full text via shadowgraph_expand)` : `${record.interpretation.sourceExcerpt ? 'source excerpt' : 'full source context'} ${show(record.interpretation.sourceText)}`);
+  }
   const recordedAt = recordedAtOf(record);
   add('attribution', `recorded ${recordedAt == null ? 'at an unrecorded time' : instant(recordedAt)} by ${record.actor == null ? 'an unnamed actor' : show(record.actor)} (${record.sourceClass == null ? 'unclassified source' : vocab(record.sourceClass)})`);
   return parts;
@@ -294,7 +316,8 @@ export function t1Line(record, { asOf = null, scope = {}, derivedAt = new Date()
     boundRevision: { recordId: shown.id, digest },
     derived: true, derivationVersion: T1_DERIVATION_VERSION,
     decisiveOmitted,
-    requiresExpansion: decisiveOmitted.length > 0 || (span.length > 0 && !settled),
+    // An excerpted source context is not the full context the line asks for.
+    requiresExpansion: decisiveOmitted.length > 0 || (span.length > 0 && !settled) || (shown.interpretation?.status === 'model_proposed' && sourceExcerpt(shown) !== null),
     expansion: { operation: 'shadowgraph_expand', recordId: shown.id, digest, asOf: inputs.asOf, derivationVersion: T1_DERIVATION_VERSION, scope: { project: scope.project ?? null, grantId: scope.grantId ?? null, ...(scope.originId != null ? { originId: scope.originId } : {}) }, derivedAt }
   };
 }

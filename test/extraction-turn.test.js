@@ -179,7 +179,7 @@ test('a Stop is claimed with its turn, the mid-turn text waits for it, and the s
   assert.equal(attempt.captureRef, stop.id);
   const line = t1Line(attempt).line;
   assert.match(line, /result class failed \(as the session reported it, model-read\)/);
-  assert.match(t1Parts(attempt).find(part => part.name === 'sourceContext').text, /^source excerpt /);
+  assert.match(t1Parts(attempt).find(part => part.name === 'sourceContext').text, /^source (?:context )?excerpt /);
   // A failure reported by the session is one a later session is told to avoid.
   const context = reloaded.context({ project: 'fixture' });
   assert.ok(context.failedAttemptsToAvoid.some(item => item.id === attempt.id));

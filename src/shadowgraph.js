@@ -6140,7 +6140,16 @@ export function createShadowGraph(options = {}) {
       project: boundary.scope.grant ? null : boundary.scope.project, focalId: input.focalId, asOf, currentAt
     });
     const content = ranked.lexicalContent;
-    const hits = ranked.items.filter(({ record, ranks }) => (ranks.lexical !== null && content.matched.has(record.id)) || ranks.semantic !== null || ranks.graph !== null);
+    // A bare tool call -- an attempt with no result class, no reason and no
+    // outcome evidence -- teaches a later session nothing, however many words
+    // its input shares with the query, so it never establishes relevance.
+    // Decisions and the attempts left, which carry a reason or an outcome,
+    // come before memories and facts; the ranking orders each group.
+    const bare = (record) => record.kind === 'attempt' && record.resultClass == null && !(typeof record.reason === 'string' && record.reason.trim())
+      && (record.outcomeEvidence == null || record.outcomeEvidence.state === 'absent');
+    const lesson = (record) => (record.kind === 'decision' || record.kind === 'attempt' ? 0 : 1);
+    const hits = ranked.items.filter(({ record, ranks }) => !bare(record) && ((ranks.lexical !== null && content.matched.has(record.id)) || ranks.semantic !== null || ranks.graph !== null))
+      .sort((left, right) => lesson(left.record) - lesson(right.record));
     const signals = { ...ranked.signals, lexical: { available: content.terms.length > 0, matched: content.matched.size } };
     const established = hits.length > 0;
     const lineContext = { asOf, scope: lineScope(boundary), derivedAt: now(), visible: scopedReach(boundary, memoryScope) };
