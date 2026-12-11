@@ -276,16 +276,16 @@ for (const type of ['json', 'sqlite']) {
     assert.deepEqual(armedWith(timeouts, unseamed), [1000], 'a later drain without the seam is armed with the production bound');
   });
   // The ceiling is read again at completion: a conversation capture recorded while the item was out passes it.
-  test(`drain ${type}: output journal ceiling rolls back every proposed canonical record`, skip, async t => {
+  test(`drain ${type}: a capture recorded while an item is out costs nothing until sent; the ceiling then passes the session over`, skip, async t => {
     const f = await setup(t, type, 1, { journalEntriesPerSession: 1 });
     const response = { ...f.response, value: { records: [{ kind: 'memory', fields: [{ name: 'text', text: 'Synthetic observation 0.', sourceRef: f.items[0].id }] }] } };
     let calls = 0;
     const result = await runExtractionDrain({ ...f.options, executor: { extract: async () => {
       calls++; await addCaptures(f, [{ event: 'Stop', sessionId: 'synthetic-session', text: 'A later synthetic report.' }]); return response;
     } } });
-    assert.deepEqual([result.status, result.passedOver], ['idle', 'session_journal']); assert.equal(calls, 1, 'the session over its ceiling is passed over, not sent again');
-    const data = await f.read(); assert.equal(data.records.filter(x => x.kind !== 'capture').length, 0);
-    assert.deepEqual(data.records.filter(x => x.kind === 'capture').map(x => x.state), ['pending', 'pending']);
+    assert.deepEqual([result.status, result.passedOver], ['idle', 'session_journal']); assert.equal(calls, 1, 'the session at its ceiling is passed over, not sent again');
+    const data = await f.read(); assert.equal(data.records.filter(x => x.kind !== 'capture').length, 1, 'the item sent within the ceiling keeps its result');
+    assert.deepEqual(data.records.filter(x => x.kind === 'capture').map(x => x.state), ['extracted', 'pending']);
     assert.ok(workerErrors(data).some(x => x.reason === 'session_journal'));
     const g = createShadowGraph(); g.importData(data); assert.equal(privilegedRebuild(g).rebuildable, true);
   });
@@ -543,14 +543,15 @@ for (const type of ['json', 'sqlite']) {
     assert.deepEqual(captures(data).map(x => [x.source.event, x.state]), [['UserPromptSubmit', 'pending'], ['PostToolUse', 'extracted'], ['PostToolUseFailure', 'extracted']]);
     assert.ok(workerErrors(data).some(x => x.reason === 'window_calls'));
   });
-  test(`drain ${type}: a session over its ceiling is passed over and stops no other session, scope or later drain`, skip, async t => {
+  test(`drain ${type}: a session at its ceiling of sends is passed over and stops no other session, scope or later drain`, skip, async t => {
     const f = await setup(t, type, 3, { journalEntriesPerSession: 2 });
     await addCaptures(f, [{ event: 'UserPromptSubmit', sessionId: 'second-session', text: 'Second session prompt.' }, { event: 'UserPromptSubmit', sessionId: 'other-session', project: 'q', text: 'Other project prompt.' }]);
     let calls = 0; const extract = async () => { calls++; return f.response; };
     const out = await runExtractionDrain({ ...f.options, scopes: [{ project: 'p' }, { project: 'q' }], executor: { extract } });
-    assert.deepEqual([out.status, out.passedOver, out.completed, calls], ['idle', 'session_journal', 2, 2]);
+    // The ceiling counts sends: the session is read until it has used its 2, then passed over.
+    assert.deepEqual([out.status, out.passedOver, out.completed, calls], ['idle', 'session_journal', 4, 4]);
     let data = await f.read();
-    assert.deepEqual(captures(data).map(x => [x.source.sessionId, x.state]), [['synthetic-session', 'pending'], ['synthetic-session', 'pending'], ['synthetic-session', 'pending'], ['second-session', 'extracted'], ['other-session', 'extracted']]);
+    assert.deepEqual(captures(data).map(x => [x.source.sessionId, x.state]), [['synthetic-session', 'extracted'], ['synthetic-session', 'extracted'], ['synthetic-session', 'pending'], ['second-session', 'extracted'], ['other-session', 'extracted']]);
     assert.ok(workerErrors(data).some(x => x.reason === 'session_journal'), 'the passed-over session is named in its scope');
     const g = createShadowGraph({ extractionAvailable: () => true }); g.importData(data);
     assert.equal(g.search('', { project: 'p' }).completeness.capture.extractionAvailable, true, 'extraction still runs for the scope\'s other sessions');
@@ -558,16 +559,17 @@ for (const type of ['json', 'sqlite']) {
     // A later drain is not starved by the same items: new work in another session is taken, nothing is spent on them.
     await addCaptures(f, [{ event: 'Stop', sessionId: 'third-session', text: 'Third session report.' }]);
     const later = await runExtractionDrain({ ...f.options, executor: { extract } });
-    assert.deepEqual([later.status, later.passedOver, later.completed, calls], ['idle', 'session_journal', 1, 3]);
+    assert.deepEqual([later.status, later.passedOver, later.completed, calls], ['idle', 'session_journal', 1, 5]);
     data = await f.read();
     assert.equal(captures(data).find(x => x.source.sessionId === 'third-session').state, 'extracted');
-    assert.equal(captures(data).filter(x => x.state === 'pending').length, 3);
+    assert.equal(captures(data).filter(x => x.state === 'pending').length, 1);
   });
   test(`drain ${type}: the session ceiling counts conversation captures, not tool calls or journal entries`, skip, async t => {
     const f = await setup(t, type, 2, { journalEntriesPerSession: 2 });
     await addCaptures(f, Array.from({ length: 5 }, (_, i) => ({ event: i % 2 ? 'PostToolUseFailure' : 'PostToolUse' })));
     let data = await f.read();
-    assert.equal(sessionConversationCaptures(data.journal, captures(data)[0]), 2);
+    // Before any send only the item about to be sent counts.
+    assert.equal(sessionConversationCaptures(data.journal, captures(data)[0]), 1);
     let calls = 0;
     const out = await runExtractionDrain({ ...f.options, executor: { extract: async () => { calls++; return f.response; } } });
     assert.deepEqual([out.status, out.completed, calls], ['idle', 2, 2]);

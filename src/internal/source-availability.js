@@ -20,7 +20,7 @@ function entityWithoutCopies(value, ids) {
     return next;
   };
   if (Array.isArray(value.claims)) put('claims', mapChanged(value.claims, item => claim(item)));
-  if (value.interpretation?.status === 'model_proposed' && ids.has(value.interpretation.sourceRef)) {
+  if (value.interpretation?.status === 'model_proposed' && (ids.has(value.interpretation.sourceRef) || (value.interpretation.turn?.memberRefs ?? []).some(ref => ids.has(ref)))) {
     const interpretation = { ...value.interpretation, sourceAvailability: 'unavailable' };
     delete interpretation.sourceText;
     put('interpretation', interpretation);
@@ -64,5 +64,6 @@ export function sourceUnavailable(record) {
   return record?.sourceAvailability === 'unavailable'
     || (Array.isArray(record?.claims) && record.claims.some(claim => claim?.sourceAvailability === 'unavailable'))
     || record?.causalClaim?.sourceAvailability === 'unavailable'
+    || record?.interpretation?.sourceAvailability === 'unavailable'
     || (Array.isArray(record?.causalClaim?.evidence) && record.causalClaim.evidence.some(item => item?.sourceAvailability === 'unavailable'));
 }

@@ -31,7 +31,7 @@ export const T1_VOCABULARY = Object.freeze({
   verificationStatus: Object.freeze(['unverified', 'verified', 'contradicted', 'expired']),
   sourceClass: Object.freeze(['agent_claimed', 'tool_observed', 'human_confirmed', 'production_verified']),
   outcomeStatus: Object.freeze(['successful', 'mixed', 'failed', 'unknown']),
-  outcomeEvidenceState: Object.freeze(['observed', 'absent', 'not_applicable']),
+  outcomeEvidenceState: Object.freeze(['observed', 'reported', 'absent', 'not_applicable']),
   causeState: Object.freeze(['recorded', 'unknown', 'not_recorded', 'legacy_freetext'])
 });
 const outsideVocabulary = (kind, value) => value != null && !T1_VOCABULARY[kind].includes(value);
@@ -230,7 +230,7 @@ export function t1Parts(record) {
     add('solution', `Attempt ${show(record.solution)}`);
     if (given(record.environment)) add('environment', `in ${show(record.environment)}`);
     add('result', `result ${show(record.result)}`);
-    add('resultClass', record.resultClass != null ? `result class ${vocab(record.resultClass)}` : record.outcomeEvidence?.state != null ? `outcome evidence ${vocab(record.outcomeEvidence.state)}, no result class` : 'no result class');
+    add('resultClass', record.resultClass != null ? `result class ${vocab(record.resultClass)}${record.outcomeEvidence?.state === 'reported' ? ' (as the session reported it, model-read)' : ''}` : record.outcomeEvidence?.state != null ? `outcome evidence ${vocab(record.outcomeEvidence.state)}, no result class` : 'no result class');
     add('reason', reasonPart(record));
     listOf(record.reusableWhen).forEach((rule, index) => add(`reusableWhen[${index}]`, `recorded reuse condition: ${ruleText(rule)}`));
   } else if (record.kind === 'memory') {
@@ -250,9 +250,10 @@ export function t1Parts(record) {
   }
   if (record.supersededBy != null) add('supersededBy', `superseded by ${ident(record.supersededBy)}`);
   // After the record's own parts, so a line that cannot hold it keeps them.
-  if (interpreted) {
+  // A source removed by a deletion leaves no context line; a turn record's source is already an excerpt of its turn.
+  if (interpreted && record.interpretation.sourceText !== undefined) {
     const excerpt = sourceExcerpt(record);
-    add('sourceContext', excerpt ? `source context excerpt ${show(excerpt.text)} (${excerpt.shown} of ${excerpt.total} characters; full text via shadowgraph_expand)` : `full source context ${show(record.interpretation.sourceText)}`);
+    add('sourceContext', excerpt ? `source context excerpt ${show(excerpt.text)} (${excerpt.shown} of ${excerpt.total} characters; full text via shadowgraph_expand)` : `${record.interpretation.sourceExcerpt ? 'source excerpt' : 'full source context'} ${show(record.interpretation.sourceText)}`);
   }
   const recordedAt = recordedAtOf(record);
   add('attribution', `recorded ${recordedAt == null ? 'at an unrecorded time' : instant(recordedAt)} by ${record.actor == null ? 'an unnamed actor' : show(record.actor)} (${record.sourceClass == null ? 'unclassified source' : vocab(record.sourceClass)})`);

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { createStorage } from '../storage.js';
 import { createShadowGraph } from '../shadowgraph.js';
-import { extractionModel, CODEX_PROMPT_VERSION, CODEX_OUTPUT_SCHEMA_VERSION } from './extraction-contract.js';
+import { extractionModel, QUOTED_RECIPE, CODEX_PROMPT_VERSION, CODEX_OUTPUT_SCHEMA_VERSION, TURN_PROMPT_VERSION, TURN_OUTPUT_SCHEMA_VERSION } from './extraction-contract.js';
 import { sameExtractionBinding, validExtractionBinding } from './extraction-provenance.js';
 import { isValidIsoInstant } from '../fact-validity.js';
 import { repositoryOf } from './owner-files.js';
@@ -11,10 +11,10 @@ import { attachDeletionView, readLedger, storeIo } from './deletion-knowledge.js
 import { claimAuthorityInvalid, effectiveGeneration } from './capture-generation.js';
 import { captureRawExpired } from './capture-retention.js';
 import { privilegedClaimCapture, privilegedCompleteExtraction, privilegedExtractionStatus, privilegedLiveSnapshot, privilegedSetAsideCaptures, privilegedSettleExtraction, privilegedSnapshot } from './snapshot.js';
-import { extractionSchema, OUTPUT_SCHEMA_VERSION, PROMPT_VERSION, extractionPrompt, extractionText, prepareExtraction, quotedRecipe } from './extraction-output.js';
+import { extractionSchema, OUTPUT_SCHEMA_VERSION, PROMPT_VERSION, TURN_EXTRACTION_SCHEMA, extractionPrompt, extractionText, prepareExtraction, quotedRecipe, turnPrompt } from './extraction-output.js';
 import { FROZEN_WORKER_BUDGETS, withWorkerBudget } from './extraction-budget.js';
 import { invokeWithRetry, awaitWorkerStep } from './extraction-policy.js';
-import { isToolCall, sessionConversationCaptures, workerReason } from './extraction-session.js';
+import { coveringStop, isToolCall, sessionConversationCaptures, turnMembers, turnText, workerReason } from './extraction-session.js';
 import { registerInvocation } from './extraction-identity.js';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -27,6 +27,45 @@ const clock = options => { const at = (options.now ?? (() => new Date().toISOStr
 const owns = (item, options) => options.project ? item.attribution === 'project' && item.project === options.project
   : item.attribution === 'unattributed' && item.originId === options.originId;
 const raw = (payload, item) => (payload.captureContent ?? []).find(entry => entry.contentRef === item.contentRef)?.text;
+// On the quoted recipe a Stop is read with its whole turn (extraction-session.js);
+// the turn's other conversation captures wait for it and are then set aside.
+// A turn with no Stop yet waits this long before its items are read alone.
+const TURN_WAIT_MS = 30 * 60_000;
+// Claude Code only: the Codex wrapper records no Stop, so a Codex item has no turn to wait for.
+const turnRead = options => options.provider !== 'codex' && options.recipe === QUOTED_RECIPE;
+// The Stop's last read took this item in its turn: the receipt lists the members it read.
+const readInTurn = (stop, item) => stop?.state === 'extracted' && stop.receipts?.at(-1)?.promptVersion === TURN_PROMPT_VERSION
+  && (stop.receipts.at(-1).turnMembers ?? []).includes(item.id);
+// The text an item is extracted from: its own, or for a Stop its turn's, with the turn's other members.
+function sourceOf(live, item, options) {
+  const own = raw(live, item);
+  if (typeof own !== 'string') return null;
+  if (turnRead(options) && item.source?.event === 'Stop') {
+    const members = turnMembers(live, item) ?? [];
+    const text = turnText(members.map(member => {
+      const content = member.id === item.id ? own : raw(live, member);
+      return { item: member, text: typeof content === 'string' ? extractionText(content) : null };
+    }));
+    if (text !== null) return { text, turn: { memberRefs: members.filter(member => member.id !== item.id).map(member => member.id) } };
+  }
+  return { text: extractionText(own) };
+}
+// An item of a turn whose Stop carries it, or will: it is not read alone.
+function heldForTurn(live, item, options, at) {
+  // A user's prompt is read alone, as before, with its corrections; the turn quotes it as context only.
+  // An owner's reprocess request reads the item alone.
+  if (!turnRead(options) || isToolCall(item) || ['Stop', 'UserPromptSubmit'].includes(item.source?.event) || item.reprocessRequest !== undefined) return false;
+  const stop = coveringStop(live, item);
+  if (!stop) return Date.parse(at) - Date.parse(item.observedAt) < TURN_WAIT_MS;
+  // A Stop with no readable text is never read, so its turn does not wait for it;
+  // an item recorded after its Stop was read is not in that read, and is read alone.
+  const report = raw(live, stop);
+  return (['pending', 'processing'].includes(stop.state) && typeof report === 'string' && extractionText(report).trim() !== '') || readInTurn(stop, item);
+}
+export function extractionRequest(item, text, options, { turn, correctionCandidates = [] } = {}) {
+  return turn ? { prompt: turnPrompt(item, text), schema: TURN_EXTRACTION_SCHEMA }
+    : { prompt: extractionPrompt(item, text, { ...options, correctionCandidates }), schema: extractionSchema(options.provider, options.recipe) };
+}
 // A correction is offered at most this many earlier decisions, the most
 // relevant of those it may name, found among this many records of the read.
 const MAX_CORRECTION_CANDIDATES = 4;
@@ -101,14 +140,16 @@ export async function claimCapture(options) {
           refusal('capture_reprocessing_unsupported');
         }
       }
+      if (heldForTurn(live, item, options, at)) continue;
+      // An item with nothing to read is passed over before it takes its session's turn.
+      const source = sourceOf(live, item, options); if (!source || !source.text.trim()) continue;
       const session = JSON.stringify([item.originId, item.source.sessionId]);
       if (sessions.has(session)) continue; sessions.add(session);
       // A session over its ceiling is passed over, its items left pending; other sessions go on (owner decision D3).
       const conversation = sessionConversationCaptures(live.journal, item);
       if (options.journalCeiling !== undefined && conversation > options.journalCeiling) { overCeiling = true; continue; }
       if (item.state === 'processing' && Date.parse(item.lease?.leaseExpiresAt) > Date.parse(at)) continue;
-      const source = raw(live, item); if (typeof source !== 'string') continue;
-      const text = extractionText(source); if (!text.trim()) continue;
+      const { text, turn } = source;
       const lease = newLease(options, at), selected = { ...item, lease };
       if (claimAuthorityInvalid(selected, live, at)) continue;
       const generation = effectiveGeneration(selected, ledger, live, at);
@@ -130,13 +171,14 @@ export async function claimCapture(options) {
             && sourceCapture?.source?.role === 'user' && sameExtractionBinding(sourceCapture.observation?.extractionBinding, options.extractionBinding)
             ? [{ recordId: record.id, priorChosen: prior, expectedHash: digest(JSON.stringify(original)) }] : [];
         }).slice(0, MAX_CORRECTION_CANDIDATES) : [];
-      options.beforeClaim?.({ inputBytes: Buffer.byteLength(extractionPrompt(item, text, { ...options, correctionCandidates })), journalEntries: conversation });
+      options.beforeClaim?.({ inputBytes: Buffer.byteLength(extractionRequest(item, text, options, { turn, correctionCandidates }).prompt), journalEntries: conversation });
       const claimed = privilegedClaimCapture(graph, { id: item.id, project: options.project, originId: options.originId, lease });
       if (!claimed) continue;
       await commit(privilegedSnapshot(graph));
       const token = item.erasureToken;
       return { status: 'claimed', id: item.id, token, leaseId: lease.leaseId, lease: structuredClone(lease), generation, rawHash: digest(text), text,
-        item: claimed, correctionCandidates, promptVersion: promptVersion(options), schemaVersion: schemaVersion(options), model, provider: options.provider ?? 'claude' };
+        item: claimed, correctionCandidates, ...(turn ? { turn } : {}), promptVersion: turn ? TURN_PROMPT_VERSION : promptVersion(options),
+        schemaVersion: turn ? TURN_OUTPUT_SCHEMA_VERSION : schemaVersion(options), model, provider: options.provider ?? 'claude' };
     }
     return { status: 'idle', ...(overCeiling ? { passedOver: 'session_journal' } : {}) };
   });
@@ -157,13 +199,15 @@ export async function setAsideToolCalls(options) {
     const batch = [];
     for (const item of live.records) {
       if (batch.length >= SET_ASIDE_BATCH) break;
-      if (!claimable(item, options, ledger, at) || !isToolCall(item) || item.reprocessRequest !== undefined
+      // A turn member is settled once its Stop was read with the turn that holds it.
+      const member = !isToolCall(item) && turnRead(options) && !['Stop', 'UserPromptSubmit'].includes(item.source?.event) && readInTurn(coveringStop(live, item), item);
+      if (!claimable(item, options, ledger, at) || !(isToolCall(item) || member) || item.reprocessRequest !== undefined
         || (item.state === 'processing' && Date.parse(item.lease?.leaseExpiresAt) > Date.parse(at))) continue;
       const lease = newLease(options, at), selected = { ...item, lease };
       if (claimAuthorityInvalid(selected, live, at)) continue;
       batch.push({ claim: { id: item.id, project: options.project, originId: options.originId, lease },
         completion: { id: item.id, leaseId: lease.leaseId, prepared: { records: [], unsupported: [] }, key: item.id,
-          receipt: { at, generation: effectiveGeneration(selected, ledger, live, at), invocationStarted: false, notSent: 'tool_call' }, attemptCount: 0 } });
+          receipt: { at, generation: effectiveGeneration(selected, ledger, live, at), invocationStarted: false, notSent: member ? 'turn_member' : 'tool_call' }, attemptCount: 0 } });
     }
     // One transaction for the batch: the store's lock is held for one pass, not one per item.
     const settled = batch.length ? privilegedSetAsideCaptures(graph, batch) : 0;
@@ -184,17 +228,20 @@ export async function commitCapture(options, claim, response) {
       || item.erasureToken !== claim.token || ['leaseId', 'ownerId', 'ownerBootId', 'leaseExpiresAt', 'accessId'].some(key => item.lease[key] !== claim.lease?.[key])
       || Date.parse(item.lease.leaseExpiresAt) <= Date.parse(at) || captureRawExpired(item, ledger?.retentionOverrides ?? [], at)
       || claimAuthorityInvalid(item, live, at) || effectiveGeneration(item, ledger, live, at) !== claim.generation
-      || typeof raw(live, item) !== 'string' || digest(extractionText(raw(live, item))) !== claim.rawHash) return settle('superseded_result');
+      || digest(sourceOf(live, item, options)?.text ?? '') !== claim.rawHash || typeof raw(live, item) !== 'string') return settle('superseded_result');
     if (response?.status !== 'success') return settle(response?.status === 'worker_blocked' ? 'worker_blocked' : response?.status === 'schema_invalid' ? 'schema_invalid' : response?.status === 'blocked' ? (response.blockedReason === 'provider_refusal' ? 'provider_refusal' : 'executor_blocked') : 'executor_failed');
     if (response.receipt?.invocationStarted !== true || response.receipt.model !== model || claim.model !== model
       || (options.provider === 'codex' && (response.receipt.provider !== 'codex' || !sameExtractionBinding(item.observation?.extractionBinding, options.extractionBinding)))) return settle('executor_failed');
     let prepared;
-    try { prepared = prepareExtraction(item, extractionText(raw(live, item)), response.value, { ...options, correctionCandidates: claim.correctionCandidates ?? [] }); }
+    const source = sourceOf(live, item, options);
+    try { prepared = prepareExtraction(item, source.text, response.value, { ...options, correctionCandidates: claim.correctionCandidates ?? [], turn: claim.turn && source.turn }); }
     catch (error) { if (error.code !== 'extraction_schema_invalid') throw error; return settle('schema_invalid'); }
-    const key = digest(JSON.stringify([item.id, claim.generation, promptVersion(options), schemaVersion(options), model]));
+    const versions = claim.turn ? [TURN_PROMPT_VERSION, TURN_OUTPUT_SCHEMA_VERSION] : [promptVersion(options), schemaVersion(options)];
+    const key = digest(JSON.stringify([item.id, claim.generation, ...versions, model]));
     // A receipt contains declared method/configuration and numeric usage only.
-    const receipt = { promptVersion: promptVersion(options), schemaVersion: schemaVersion(options), model,
+    const receipt = { promptVersion: versions[0], schemaVersion: versions[1], model,
       ...(options.provider === 'codex' ? { provider: 'codex' } : {}),
+      ...(claim.turn ? { turnMembers: source.turn.memberRefs } : {}),
       at, generation: claim.generation, invocationStarted: response.receipt?.invocationStarted === true,
       usage: Object.fromEntries(Object.entries(response.receipt?.usage ?? {}).filter(([name, value]) => ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'].includes(name) && Number.isSafeInteger(value) && value >= 0)) };
     let result;
@@ -208,7 +255,7 @@ export async function commitCapture(options, claim, response) {
 export async function runExtractionItem(options) {
   const claim = await claimCapture(options); if (claim.status !== 'claimed') return claim;
   let response;
-  try { response = await options.executor.invoke({ prompt: extractionPrompt(claim.item, claim.text, { ...options, correctionCandidates: claim.correctionCandidates }), schema: extractionSchema(options.provider, options.recipe) }); }
+  try { response = await options.executor.invoke(extractionRequest(claim.item, claim.text, options, claim)); }
   catch { response = { status: 'failed' }; }
   return commitCapture(options, claim, response);
 }
@@ -220,7 +267,7 @@ async function claimIsCurrent(options, claim) {
       && ['leaseId', 'ownerId', 'ownerBootId', 'leaseExpiresAt', 'accessId'].every(key => item.lease?.[key] === claim.lease[key])
       && Date.parse(item.lease.leaseExpiresAt) > Date.parse(at) && !claimAuthorityInvalid(item, live, at)
       && !captureRawExpired(item, ledger?.retentionOverrides ?? [], at) && effectiveGeneration(item, ledger, live, at) === claim.generation
-      && typeof raw(live, item) === 'string' && digest(extractionText(raw(live, item))) === claim.rawHash);
+      && typeof raw(live, item) === 'string' && digest(sourceOf(live, item, options)?.text ?? '') === claim.rawHash);
   });
 }
 
@@ -303,7 +350,7 @@ export async function runExtractionDrain(options) {
         }
         attempts = 0;
         const correlationToken = `sgcorr_${randomUUID()}`;
-        const response = await invokeWithRetry({ request: { prompt: extractionPrompt(claimed.item, claimed.text, { ...options, correctionCandidates: claimed.correctionCandidates }), schema: extractionSchema(options.provider, options.recipe) }, signal, sleep: options.sleep,
+        const response = await invokeWithRetry({ request: extractionRequest(claimed.item, claimed.text, options, claimed), signal, sleep: options.sleep,
           reserve: () => budget.reserve(), invoke: async request => {
             budget.check();
             if (options.guard && !await awaitWorkerStep(options.guard, signal) || !await claimIsCurrent({ ...options, signal }, claimed)) return { status: 'blocked', blockedReason: 'drain_stopped' };

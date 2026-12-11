@@ -1,0 +1,269 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { createStorage } from '../src/storage.js';
+import { createShadowGraph } from '../src/shadowgraph.js';
+import { privilegedLiveSnapshot, privilegedRecordCapture, privilegedRequestReprocess, privilegedSnapshot } from '../src/internal/snapshot.js';
+import { claimCapture, commitCapture, extractionRequest, setAsideToolCalls } from '../src/internal/extraction-worker.js';
+import { prepareExtraction, TURN_EXTRACTION_SCHEMA } from '../src/internal/extraction-output.js';
+import { coveringStop, turnBytes, turnMembers, turnText, TURN_TEXT_MAX } from '../src/internal/extraction-session.js';
+import { withoutSourceCopies } from '../src/internal/source-availability.js';
+import { QUOTED_RECIPE, TURN_PROMPT_VERSION } from '../src/internal/extraction-contract.js';
+import { t1Line, t1Parts } from '../src/compact-tier.js';
+import { scratchDirectory } from '../tools/scratch-directory.js';
+
+const quoted = { provider: 'claude', recipe: QUOTED_RECIPE };
+const admission = { limits: { maxStoreBytes: 2 ** 24, maxQueueDepth: 100, maxItemBytes: 65536, maxItemsPerSession: 100 }, storeBytes: 0 };
+const START = '2026-12-11T10:00:00.000Z';
+const ask = 'The CSV import drops empty fields. Fix it, and keep the fix small.';
+const failing = 'tool: Bash\ninput.command:\nnpm test -- csv\ninput.description:\nRun the CSV tests\nerror:\nExit code 1\nexpected 4 fields, got 3';
+const passing = 'tool: Bash\ninput.command:\nnpm test -- csv\ninput.description:\nRun the CSV tests again\nresponse.stdout:\n12 passing';
+const midTurn = 'The filter step removes empty strings before the split, which is why the fields go missing.';
+const chosen = 'I removed the filter step instead of rebuilding empty fields after the split';
+const alternative = 'rebuilding empty fields after the split';
+const reason = 'rebuilding empty fields after the split would lose their original positions';
+const report = `The import keeps empty fields now. ${chosen}, because ${reason}. The CSV tests failed with "expected 4 fields, got 3" before the change and pass now.`;
+
+// One recorded turn: a prompt, a failed and a passing tool call, the report, and its mid-turn text.
+function recordTurn(graph, { session = 'session-1', at } = {}) {
+  const record = (event, text, extra = {}) => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text, admission,
+    source: { event, sessionId: session, role: event === 'UserPromptSubmit' ? 'user' : event.startsWith('PostToolUse') ? 'tool' : 'assistant', ...extra },
+    observation: { host: 'claude-code', hostVersion: null, toolName: event.startsWith('PostToolUse') ? 'Bash' : null, cwd: null, outcome: null } });
+  let n = 0; const tool = () => ({ toolCallId: `${session}-tool-${++n}` });
+  void at;
+  return [record('UserPromptSubmit', ask), record('PostToolUseFailure', failing, tool()), record('PostToolUse', passing, tool()), record('Stop', report), record('Transcript', midTurn)];
+}
+async function fixture(t) {
+  const root = await scratchDirectory(t); let at = START;
+  const options = { type: 'json', file: join(root, 'memory.json'), env: { SHADOWGRAPH_HOME: root }, project: 'fixture', now: () => at, ...quoted };
+  const graph = createShadowGraph({ now: () => at });
+  const items = recordTurn(graph);
+  const store = await createStorage(options); await store.save(privilegedSnapshot(graph)); store.close();
+  const read = async () => { const s = await createStorage(options); try { return await s.load(); } finally { s.close(); } };
+  // Changes the stored graph as a later hook or owner command would.
+  const change = async apply => {
+    const s = await createStorage(options);
+    try { const later = createShadowGraph({ now: () => at }); later.importData(await s.load()); const value = apply(later); await s.save(privilegedSnapshot(later)); return value; } finally { s.close(); }
+  };
+  return { options, items, read, change, clock: value => { at = value; } };
+}
+// The user's prompt is read alone first, as before the turn reading; nothing kept here.
+async function readPrompt(f) {
+  const claim = await claimCapture(f.options);
+  assert.equal(claim.id, f.items[0].id);
+  assert.equal(claim.turn, undefined);
+  assert.equal((await commitCapture(f.options, claim, { status: 'success', value: { records: [] }, receipt: { invocationStarted: true, model: claim.model } })).status, 'committed');
+}
+// Reads the turn's Stop with one decision and commits it.
+async function readTurn(f) {
+  await setAsideToolCalls(f.options);
+  await readPrompt(f);
+  const claim = await claimCapture(f.options);
+  assert.equal(claim.id, f.items[3].id);
+  const value = { records: [{ kind: 'decision', fields: fields(claim.id, [['chosen', chosen], ['alternative', alternative], ['reason', reason]]) }] };
+  assert.equal((await commitCapture(f.options, claim, { status: 'success', value, receipt: { invocationStarted: true, model: claim.model } })).status, 'committed');
+  return claim;
+}
+const fields = (id, list) => list.map(([name, text]) => ({ name, text, sourceRef: id }));
+
+test('a turn is read as one text: the ask, each tool call and how it ended, the mid-turn text, the report', () => {
+  const graph = createShadowGraph();
+  const items = recordTurn(graph);
+  const live = privilegedLiveSnapshot(graph);
+  const stop = items[3];
+  assert.deepEqual(turnMembers(live, stop).map(item => item.id), items.map(item => item.id));
+  for (const item of items) assert.equal(coveringStop(live, item)?.id, stop.id);
+  const text = turnText(turnMembers(live, stop).map(item => ({ item, text: live.captureContent.find(entry => entry.contentRef === item.contentRef).text })));
+  assert.ok(text.startsWith(`[user asked]\n${ask}`));
+  assert.match(text, /\[tool 1\] Bash FAILED: npm test -- csv Run the CSV tests -- error: Exit code 1 expected 4 fields, got 3/);
+  assert.match(text, /\[tool 2\] Bash ok: npm test -- csv Run the CSV tests again\n/);
+  assert.ok(!text.includes('12 passing'), 'a successful call\'s output stays in its own capture');
+  assert.ok(text.indexOf(midTurn) < text.indexOf(report), 'mid-turn text comes before the report');
+  assert.ok(text.endsWith(`[assistant reported at the end of the turn]\n${report}`));
+});
+
+test('a second turn starts after the first Stop and its mid-turn text; a turn with no Stop has none yet', () => {
+  const graph = createShadowGraph();
+  const first = recordTurn(graph);
+  const next = privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: 'Now add a test for quoted fields.', admission,
+    source: { event: 'UserPromptSubmit', sessionId: 'session-1', role: 'user' } });
+  const live = privilegedLiveSnapshot(graph);
+  assert.equal(coveringStop(live, next), null, 'the second turn is still open');
+  assert.ok(!turnMembers(live, first[3]).some(item => item.id === next.id));
+  const end = privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: 'Added the test.', admission,
+    source: { event: 'Stop', sessionId: 'session-1', role: 'assistant' } });
+  assert.deepEqual(turnMembers(privilegedLiveSnapshot(graph), end).map(item => item.id), [next.id, end.id]);
+});
+
+test('a turn too long to read keeps every failure and drops successful calls from the middle', () => {
+  const tool = (index, failed) => ({ item: { source: { event: failed ? 'PostToolUseFailure' : 'PostToolUse' } },
+    text: `tool: Bash\ninput.command:\nstep ${index} ${'x'.repeat(220)}\n${failed ? 'error:\nExit code 2' : 'response.stdout:\nok'}` });
+  const members = [{ item: { source: { event: 'UserPromptSubmit' } }, text: ask },
+    ...Array.from({ length: 200 }, (_, index) => tool(index, index === 100)), { item: { source: { event: 'Stop' } }, text: report }];
+  const text = turnText(members);
+  assert.ok(turnBytes(text) <= TURN_TEXT_MAX);
+  assert.match(text, /\[tool 101\] Bash FAILED: step 100/);
+  assert.match(text, /more tool calls ended ok; not shown/);
+  assert.equal(turnText(members.slice(0, -1)), null, 'no report, no turn');
+  // Counted in prompt bytes: 12,000 three-byte characters are 36 KB, not 12,000.
+  assert.equal(turnText([members[0], { item: { source: { event: 'Stop' } }, text: '\u6f22'.repeat(12000) }]), null);
+});
+
+test('fields must quote the turn exactly once; an outcome belongs to an attempt; the excerpt keeps the ask', () => {
+  const graph = createShadowGraph();
+  const items = recordTurn(graph);
+  const live = privilegedLiveSnapshot(graph);
+  const stop = items[3];
+  const text = turnText(turnMembers(live, stop).map(item => ({ item, text: live.captureContent.find(entry => entry.contentRef === item.contentRef).text })));
+  const turn = { memberRefs: items.filter(item => item.id !== stop.id).map(item => item.id) };
+  const value = { records: [
+    { kind: 'decision', fields: fields(stop.id, [['chosen', chosen], ['alternative', alternative], ['reason', reason]]) },
+    { kind: 'attempt', outcome: 'failed', fields: fields(stop.id, [['solution', 'Run the CSV tests -- error: Exit code 1 expected 4 fields, got 3'], ['result', 'The CSV tests failed with "expected 4 fields, got 3" before the change'], ['reason', midTurn]]) },
+    { kind: 'memory', fields: fields(stop.id, [['text', 'The import keeps empty fields now.']]) },
+    { kind: 'memory', fields: fields(stop.id, [['text', midTurn]]) },
+    { kind: 'memory', fields: fields(stop.id, [['text', 'The importer loses empty fields.']]) },
+    { kind: 'decision', outcome: 'succeeded', fields: fields(stop.id, [['chosen', chosen]]) },
+    // The user's own words are read alone, with their corrections: the turn does not take them as its statement.
+    { kind: 'memory', fields: fields(stop.id, [['text', 'Fix it, and keep the fix small.']]) }
+  ] };
+  const { records, unsupported } = prepareExtraction(stop, text, value, { ...quoted, turn });
+  assert.deepEqual(records.map(record => record.kind), ['decision', 'attempt', 'memory']);
+  const [decision, attempt] = records;
+  assert.deepEqual(decision.alternatives, [{ label: alternative, reasonRejected: reason }]);
+  assert.equal(attempt.reportedOutcome, 'failed');
+  assert.equal(attempt.values.reason, midTurn);
+  for (const record of records) {
+    assert.equal(record.interpretation.status, 'model_proposed');
+    assert.equal(record.interpretation.sourceExcerpt, true);
+    assert.deepEqual(record.interpretation.turn.memberRefs, turn.memberRefs);
+    assert.ok(record.interpretation.sourceText.includes(ask), 'what was asked travels with the record');
+    assert.ok(record.interpretation.sourceText.length < text.length);
+    assert.deepEqual(record.claims, []);
+  }
+  assert.ok(unsupported.some(entry => entry.text === 'The importer loses empty fields.'), 'a paraphrase is not kept');
+  assert.ok(unsupported.some(entry => entry.text === 'Fix it, and keep the fix small.'), 'the user\'s ask is not a turn record');
+  assert.throws(() => prepareExtraction(stop, text, { records: [{ kind: 'attempt', outcome: 'maybe', fields: [] }] }, { ...quoted, turn }), { code: 'extraction_schema_invalid' });
+});
+
+test('a Stop is claimed with its turn, the mid-turn text waits for it, and the stored attempt carries the reported outcome', async t => {
+  const f = await fixture(t);
+  const [prompt, , , stop, transcript] = f.items;
+  // Tool calls are set aside; the prompt is read alone; the mid-turn text waits for its Stop.
+  assert.equal((await setAsideToolCalls(f.options)).settled, 2);
+  await readPrompt(f);
+  const claim = await claimCapture(f.options);
+  assert.equal(claim.id, stop.id, 'the Stop is read first, with its turn');
+  assert.equal(claim.promptVersion, TURN_PROMPT_VERSION);
+  assert.deepEqual(claim.turn.memberRefs, [prompt.id, f.items[1].id, f.items[2].id, transcript.id]);
+  const request = extractionRequest(claim.item, claim.text, f.options, claim);
+  assert.equal(request.schema, TURN_EXTRACTION_SCHEMA);
+  assert.match(request.prompt, /one turn of work/);
+  const value = { records: [
+    { kind: 'decision', fields: fields(claim.id, [['chosen', chosen], ['alternative', alternative], ['reason', reason]]) },
+    { kind: 'attempt', outcome: 'failed', fields: fields(claim.id, [['solution', 'Run the CSV tests -- error: Exit code 1 expected 4 fields, got 3'], ['result', 'The CSV tests failed with "expected 4 fields, got 3" before the change'], ['reason', midTurn]]) }
+  ] };
+  const result = await commitCapture(f.options, claim, { status: 'success', value, receipt: { invocationStarted: true, model: claim.model } });
+  assert.deepEqual([result.status, result.produced], ['committed', 2]);
+  // Its mid-turn text is then set aside, never sent alone.
+  assert.equal((await setAsideToolCalls(f.options)).settled, 1);
+  assert.equal((await claimCapture(f.options)).status, 'idle');
+  const data = await f.read();
+  const reloaded = createShadowGraph(); reloaded.importData(data);
+  const captures = data.records.filter(record => record.kind === 'capture');
+  assert.ok(captures.every(record => record.state === 'extracted'));
+  assert.deepEqual(captures.filter(record => record.receipts.at(-1).notSent === 'turn_member').map(record => record.id), [transcript.id]);
+  const attempt = data.records.find(record => record.kind === 'attempt');
+  assert.equal(attempt.resultClass, 'failed');
+  assert.deepEqual(attempt.outcomeEvidence, { state: 'reported', source: { sourceRef: stop.id, field: 'result' } });
+  assert.equal(attempt.reason, midTurn);
+  assert.equal(attempt.captureRef, stop.id);
+  const line = t1Line(attempt).line;
+  assert.match(line, /result class failed \(as the session reported it, model-read\)/);
+  assert.match(t1Parts(attempt).find(part => part.name === 'sourceContext').text, /^source (?:context )?excerpt /);
+  // A failure reported by the session is one a later session is told to avoid.
+  const context = reloaded.context({ project: 'fixture' });
+  assert.ok(context.failedAttemptsToAvoid.some(item => item.id === attempt.id));
+  assert.ok(context.activeDecisions.some(item => item.chosen === chosen));
+  // Deleting a member of the turn removes the excerpt drawn from it.
+  const decision = data.records.find(record => record.kind === 'decision');
+  assert.equal(withoutSourceCopies(decision, new Set([prompt.id])).interpretation.sourceText, undefined);
+});
+
+test('mid-turn text with no Stop yet waits; after the wait it is read alone', async t => {
+  const root = await scratchDirectory(t); let at = START;
+  const options = { type: 'json', file: join(root, 'memory.json'), env: { SHADOWGRAPH_HOME: root }, project: 'fixture', now: () => at, ...quoted };
+  const graph = createShadowGraph({ now: () => at });
+  const prompt = privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: midTurn, admission,
+    source: { event: 'Transcript', sessionId: 'session-1', role: 'assistant' } });
+  const store = await createStorage(options); await store.save(privilegedSnapshot(graph)); store.close();
+  assert.equal((await claimCapture(options)).status, 'idle', 'the turn may still end with a Stop');
+  at = '2026-12-11T10:31:00.000Z';
+  const claim = await claimCapture(options);
+  assert.equal(claim.id, prompt.id);
+  assert.equal(claim.turn, undefined);
+  assert.notEqual(claim.promptVersion, TURN_PROMPT_VERSION);
+});
+
+test('the older recipe reads each capture alone, as before', async t => {
+  const f = await fixture(t);
+  const options = { ...f.options, recipe: undefined };
+  const claim = await claimCapture(options);
+  assert.equal(claim.id, f.items[0].id);
+  assert.equal(claim.turn, undefined);
+});
+
+test('a capture recorded after its Stop was read is read alone, not settled as part of that turn', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  const late = await f.change(graph => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: 'The late transcript names the fixture file.', admission,
+    source: { event: 'Transcript', sessionId: 'session-1', role: 'assistant' } }));
+  assert.equal((await setAsideToolCalls(f.options)).settled, 1, 'only the mid-turn text the Stop read');
+  const claims = [await claimCapture(f.options)];
+  assert.equal(claims[0].id, late.id);
+  const stop = (await f.read()).records.find(record => record.id === f.items[3].id);
+  assert.deepEqual(stop.receipts.at(-1).turnMembers, [f.items[0].id, f.items[1].id, f.items[2].id, f.items[4].id]);
+});
+
+test('an owner reprocess of a turn member reads it alone', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  assert.equal((await setAsideToolCalls(f.options)).settled, 1);
+  await f.change(graph => privilegedRequestReprocess(graph, { id: f.items[4].id, project: 'fixture' }));
+  const claim = await claimCapture(f.options);
+  assert.equal(claim.id, f.items[4].id);
+  assert.equal(claim.turn, undefined);
+});
+
+test('a Stop with no text holds nothing and does not take its session\'s place in a drain round', async t => {
+  const root = await scratchDirectory(t);
+  const options = { type: 'json', file: join(root, 'memory.json'), env: { SHADOWGRAPH_HOME: root }, project: 'fixture', now: () => START, ...quoted };
+  const graph = createShadowGraph({ now: () => START });
+  // Recorded first, so it is first in the queue: an unreadable item must not block the session behind it.
+  privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: '', admission, source: { event: 'Stop', sessionId: 'session-1', role: 'assistant' } });
+  const prompt = privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: midTurn, admission,
+    source: { event: 'Transcript', sessionId: 'session-1', role: 'assistant' } });
+  const store = await createStorage(options); await store.save(privilegedSnapshot(graph)); store.close();
+  assert.equal((await claimCapture(options)).id, prompt.id);
+});
+
+test('deleting a turn member marks the record\'s source unavailable and drops the excerpt line', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  const decision = (await f.read()).records.find(record => record.kind === 'decision');
+  const parts = t1Parts(withoutSourceCopies(decision, new Set([f.items[0].id])));
+  assert.ok(parts.some(part => part.name === 'sourceAvailability'));
+  assert.ok(!parts.some(part => part.name === 'sourceContext'));
+});
+
+test('Codex mid-turn text never waits for a Stop: the Codex wrapper records none', async t => {
+  const root = await scratchDirectory(t);
+  const binding = { provider: 'codex', accountFingerprint: 'a'.repeat(64), setupId: '00000000-0000-4000-8000-000000000001' };
+  const options = { type: 'json', file: join(root, 'memory.json'), env: { SHADOWGRAPH_HOME: root }, project: 'fixture', now: () => START, provider: 'codex', extractionBinding: binding };
+  const graph = createShadowGraph({ now: () => START });
+  const prompt = privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: midTurn, admission, source: { event: 'Transcript', sessionId: 'session-1', role: 'assistant' },
+    observation: { host: 'codex-cli', hostVersion: '0.161.0', toolName: null, cwd: null, outcome: null, extractionBinding: binding } });
+  const store = await createStorage(options); await store.save(privilegedSnapshot(graph)); store.close();
+  const claim = await claimCapture(options);
+  assert.equal(claim.id, prompt.id);
+  assert.equal(claim.turn, undefined);
+});

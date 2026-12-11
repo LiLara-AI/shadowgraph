@@ -21,7 +21,7 @@ import { extractionSupersession } from './internal/extraction-supersession.js';
 import { accessScopeContains, validateAccess, intersectAccessScope, accessDiagnostics, reconcileAccessLedger } from './access.js';
 import { createAccessLifecycle } from './internal/access-lifecycle.js';
 import { assertCreationInput } from './internal/creation-id.js';
-import { EXTRACTION_RECIPE, CURRENT_EXTRACTION_MODELS, CODEX_EXTRACTION_MODEL, CODEX_PROMPT_VERSION, CODEX_OUTPUT_SCHEMA_VERSION, QUOTED_PROMPT_VERSIONS } from './internal/extraction-contract.js';
+import { EXTRACTION_RECIPE, CURRENT_EXTRACTION_MODELS, CODEX_EXTRACTION_MODEL, CODEX_PROMPT_VERSION, CODEX_OUTPUT_SCHEMA_VERSION, QUOTED_PROMPT_VERSIONS, TURN_PROMPT_VERSION, TURN_OUTPUT_SCHEMA_VERSION } from './internal/extraction-contract.js';
 import { attemptOutcome } from './internal/outcome.js';
 import { RUNTIME_MISSES, missReachedBy, runtimeMissLedgerIssue, withFallbackMisses } from './internal/miss-ledger.js';
 import { supersessionOrder, temporalEvidence, versionTimes } from './internal/temporal-evidence.js';
@@ -86,7 +86,8 @@ function attributionIssue(entity) {
 // extraction output.
 const CLAIM_CLASSES = Object.freeze(['quoted', 'entailed', 'ambiguous', 'unsupported']);
 const CAUSAL_STATES = Object.freeze(['recorded', 'unknown', 'not_recorded', 'legacy_freetext']);
-const OUTCOME_EVIDENCE_STATES = Object.freeze(['observed', 'absent', 'not_applicable']);
+// reported: the session's own account of how an attempt ended, read by the extraction model from a quoted result.
+const OUTCOME_EVIDENCE_STATES = Object.freeze(['observed', 'reported', 'absent', 'not_applicable']);
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const named = (value) => typeof value === 'string' && value.trim() !== '';
 // Capture's admission limits (§22.6.1; the values are the activation's), and
@@ -177,8 +178,8 @@ function claimModelIssue(entity) {
     const outcome = entity.outcomeEvidence;
     if (!isPlainObject(outcome) || !OUTCOME_EVIDENCE_STATES.includes(outcome.state)) return `outcomeEvidence.state must be one of ${OUTCOME_EVIDENCE_STATES.join(', ')}`;
     // A null resultClass declares no class, as it does everywhere else.
-    if (outcome.state === 'observed' && !ATTEMPT_RESULT_CLASSES.includes(entity.resultClass)) return `observed outcome evidence requires a resultClass of ${ATTEMPT_RESULT_CLASSES.join(', ')}`;
-    if (outcome.state !== 'observed' && entity.resultClass != null) return `${outcome.state} outcome evidence means resultClass is omitted`;
+    if (['observed', 'reported'].includes(outcome.state) && !ATTEMPT_RESULT_CLASSES.includes(entity.resultClass)) return `${outcome.state} outcome evidence requires a resultClass of ${ATTEMPT_RESULT_CLASSES.join(', ')}`;
+    if (!['observed', 'reported'].includes(outcome.state) && entity.resultClass != null) return `${outcome.state} outcome evidence means resultClass is omitted`;
   }
   return null;
 }
@@ -1526,7 +1527,9 @@ export function createShadowGraph(options = {}) {
       const last = item.receipts.at(-1);
       // A Claude receipt on the quoted recipe ran the model its activation selected.
       const recipe = last?.provider === 'codex' ? { ...EXTRACTION_RECIPE, model: CODEX_EXTRACTION_MODEL, promptVersion: CODEX_PROMPT_VERSION, schemaVersion: CODEX_OUTPUT_SCHEMA_VERSION }
-        : QUOTED_PROMPT_VERSIONS.includes(last?.promptVersion) && CURRENT_EXTRACTION_MODELS.includes(last.model) ? { model: last.model, promptVersion: CODEX_PROMPT_VERSION, schemaVersion: CODEX_OUTPUT_SCHEMA_VERSION } : EXTRACTION_RECIPE;
+        : QUOTED_PROMPT_VERSIONS.includes(last?.promptVersion) && CURRENT_EXTRACTION_MODELS.includes(last.model) ? (last.promptVersion === TURN_PROMPT_VERSION
+          ? { model: last.model, promptVersion: TURN_PROMPT_VERSION, schemaVersion: TURN_OUTPUT_SCHEMA_VERSION }
+          : { model: last.model, promptVersion: CODEX_PROMPT_VERSION, schemaVersion: CODEX_OUTPUT_SCHEMA_VERSION }) : EXTRACTION_RECIPE;
       // A tool call set aside by code (notSent) holds no model result, so no recipe change can make it stale.
       const recipeChanges = item.state === 'extracted' && !last?.notSent
         ? Object.keys(recipe).filter(key => item.receipts.at(-1)?.[key] !== recipe[key]) : [];
@@ -2310,6 +2313,11 @@ export function createShadowGraph(options = {}) {
       if (proposed.kind === 'attempt') {
         fields.outcomeEvidence = clone(item.observation?.outcome?.outcomeEvidence ?? { state: 'absent' });
         if (fields.outcomeEvidence.state === 'observed') fields.resultClass = fields.outcomeEvidence.exitStatus === 0 ? 'succeeded' : 'failed';
+        // Nothing observed: the turn's own account of how it ended, as the model read its quoted result.
+        else if (proposed.reportedOutcome) {
+          fields.resultClass = proposed.reportedOutcome;
+          fields.outcomeEvidence = { state: 'reported', source: { sourceRef: item.id, field: 'result' } };
+        }
         if (!proposed.reason) fields.causalClaim = { state: 'unknown' };
         else {
           const { class: claimClass, verifierVersion, checks, rule, readings, span, sourceRef, evidence } = proposed.reason;

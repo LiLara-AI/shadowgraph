@@ -11,8 +11,11 @@ export const CODEX_CONFIGURATION = 'codex-subscription-text-only-v1';
 export const CODEX_PROMPT_VERSION = 'capture-quoted-fields-corrections-v3';
 // Every prompt version of the quoted recipe, so a receipt from an earlier one
 // is still read as that recipe's: only its prompt version has changed since.
-export const QUOTED_PROMPT_VERSIONS = Object.freeze(['capture-quoted-fields-corrections-v2', CODEX_PROMPT_VERSION]);
 export const CODEX_OUTPUT_SCHEMA_VERSION = 'capture-quoted-corrections-v2';
+// A Stop on the quoted recipe is read with its whole turn (extraction-session.js).
+export const TURN_PROMPT_VERSION = 'capture-turn-v1';
+export const TURN_OUTPUT_SCHEMA_VERSION = 'capture-turn-v1';
+export const QUOTED_PROMPT_VERSIONS = Object.freeze(['capture-quoted-fields-corrections-v2', CODEX_PROMPT_VERSION, TURN_PROMPT_VERSION]);
 export function extractionModel(provider = 'claude') {
   if (provider === 'claude') return EXTRACTION_MODEL;
   if (provider === 'codex') return CODEX_EXTRACTION_MODEL;

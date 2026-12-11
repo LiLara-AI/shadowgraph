@@ -143,12 +143,13 @@ test('the quoted recipe asks for what a later session needs, not status lines or
 
 test('a selected statement is stored, passes store validation and is delivered as a labelled line', async t => {
   const root = await scratchDirectory(t);
-  const options = { type: 'json', file: join(root, 'memory.json'), env: { SHADOWGRAPH_HOME: root }, project: 'fixture', ...quoted };
+  // Mid-turn text read alone, after the wait for a Stop that never came (a Stop is read with its turn).
+  const options = { type: 'json', file: join(root, 'memory.json'), env: { SHADOWGRAPH_HOME: root }, project: 'fixture', now: () => new Date(Date.now() + 31 * 60_000).toISOString(), ...quoted };
   const graph = createShadowGraph();
   // As long as a real end-of-turn report: longer than a compact line holds.
   const asking = `${report} ${Array.from({ length: 8 }, (_, index) => `Step ${index + 1} of the fixture run wrote its own output file and finished cleanly.`).join(' ')} Do you want me to add the check now?`;
   privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: asking,
-    source: { event: 'Stop', sessionId: 'session-1', role: 'assistant' },
+    source: { event: 'Transcript', sessionId: 'session-1', role: 'assistant' },
     observation: { host: 'claude-code', hostVersion: '2.1.319', toolName: null, cwd: null, outcome: null },
     admission: { limits: { maxStoreBytes: 2 ** 24, maxQueueDepth: 100, maxItemBytes: 65536, maxItemsPerSession: 100 }, storeBytes: 0 } });
   const store = await createStorage(options); await store.save(privilegedSnapshot(graph)); store.close();
