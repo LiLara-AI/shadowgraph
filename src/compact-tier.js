@@ -31,7 +31,7 @@ export const T1_VOCABULARY = Object.freeze({
   verificationStatus: Object.freeze(['unverified', 'verified', 'contradicted', 'expired']),
   sourceClass: Object.freeze(['agent_claimed', 'tool_observed', 'human_confirmed', 'production_verified']),
   outcomeStatus: Object.freeze(['successful', 'mixed', 'failed', 'unknown']),
-  outcomeEvidenceState: Object.freeze(['observed', 'absent', 'not_applicable']),
+  outcomeEvidenceState: Object.freeze(['observed', 'reported', 'absent', 'not_applicable']),
   causeState: Object.freeze(['recorded', 'unknown', 'not_recorded', 'legacy_freetext'])
 });
 const outsideVocabulary = (kind, value) => value != null && !T1_VOCABULARY[kind].includes(value);
@@ -195,7 +195,7 @@ export function t1Parts(record) {
   if (record.correction?.status === 'model_proposed') add('correction', `Model-proposed correction relationship, not independently verified${record.correction.applied === false ? `; this later message corrects ${show(record.correction.recordId)}, which nothing closed automatically, so it is still marked current` : ''}; source statement ${show(record.correction.statement)}`);
   if (record.interpretation?.status === 'model_proposed') {
     add('interpretation', 'Model-proposed field interpretation, not verified facts; full source context is required before acting');
-    add('sourceContext', `full source context ${show(record.interpretation.sourceText)}`);
+    if (record.interpretation.sourceText !== undefined) add('sourceContext', `${record.interpretation.sourceExcerpt ? 'source excerpt' : 'full source context'} ${show(record.interpretation.sourceText)}`);
   }
   if (sourceUnavailable(record)) add('sourceAvailability', 'cited source unavailable; recorded verification retained');
   if (record.kind === 'decision') {
@@ -214,7 +214,7 @@ export function t1Parts(record) {
     add('solution', `Attempt ${show(record.solution)}`);
     if (given(record.environment)) add('environment', `in ${show(record.environment)}`);
     add('result', `result ${show(record.result)}`);
-    add('resultClass', record.resultClass != null ? `result class ${vocab(record.resultClass)}` : record.outcomeEvidence?.state != null ? `outcome evidence ${vocab(record.outcomeEvidence.state)}, no result class` : 'no result class');
+    add('resultClass', record.resultClass != null ? `result class ${vocab(record.resultClass)}${record.outcomeEvidence?.state === 'reported' ? ' (as the session reported it, model-read)' : ''}` : record.outcomeEvidence?.state != null ? `outcome evidence ${vocab(record.outcomeEvidence.state)}, no result class` : 'no result class');
     add('reason', reasonPart(record));
     listOf(record.reusableWhen).forEach((rule, index) => add(`reusableWhen[${index}]`, `recorded reuse condition: ${ruleText(rule)}`));
   } else if (record.kind === 'memory') {

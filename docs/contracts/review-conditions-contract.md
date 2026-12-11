@@ -359,7 +359,9 @@ evidence.
 them apart: with neither `captureRef` nor `outcomeEvidence`, the wording heuristic classifies the
 attempt; with either, the outcome is undetermined, and `outcomeEvidence.state` (`absent` or
 `not_applicable`) says why when it is recorded. An `observed` outcome carries the
-`resultClass` its exit status gave: 0 succeeded, any other integer failed. An inferred
+`resultClass` its exit status gave: 0 succeeded, any other integer failed. A `reported` outcome carries
+the `resultClass` a model read from the session's own account of a turn (`failed`, `succeeded` or
+`inconclusive`); it is shown as model-read and never as observed. An inferred
 classification is never written back as though it were declared — a guess about prose is not a
 verified failure. This matters for results worded `"no error, but the cache stayed cold"` (a real
 failure the heuristic misses) and `"regression suite passed clean"` (a success the heuristic
