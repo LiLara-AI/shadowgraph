@@ -242,9 +242,12 @@ test('an outcome is observed only as a single shell command\'s own success, scop
 
 test('each event maps the host\'s documented fields and infers none', () => {
   assert.deepEqual(observedEvent({ hook_event_name: 'Stop', session_id: 's', last_assistant_message: 'Done.', stop_reason: 'end_turn' }), {
-    event: 'Stop', sessionId: 's', cwd: null, role: 'assistant', hostEventId: null, toolCallId: null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath: null, text: 'Done.'
+    event: 'Stop', sessionId: 's', cwd: null, role: 'assistant', hostEventId: null, toolCallId: null, turnId: null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath: null, text: 'Done.'
   });
   assert.equal(observedEvent({ hook_event_name: 'UserPromptSubmit', session_id: 's', prompt: 'x', message_id: 7 }).hostEventId, null, 'an identifier that is not a string is absent');
+  // The host's prompt_id is the turn every event of one prompt shares; it identifies no occurrence.
+  for (const event of ['UserPromptSubmit', 'Stop', 'SessionEnd']) assert.equal(observedEvent({ hook_event_name: event, session_id: 's', prompt: 'x', prompt_id: 'p-1' }).turnId, 'p-1', event);
+  assert.equal(observedEvent({ hook_event_name: 'PostToolUse', session_id: 's', tool_name: 'Bash', tool_input: {}, tool_use_id: 't', prompt_id: 7 }).turnId, null, 'a prompt_id that is not a string is absent');
   const failure = observedEvent({ hook_event_name: 'PostToolUseFailure', session_id: 's', tool_name: 'Bash', tool_input: { command: 'false' }, tool_use_id: 't', error: 'Command failed' });
   assert.deepEqual([failure.text, failure.outcome], ['tool: Bash\ninput.command:\nfalse\nerror:\nCommand failed', { outcomeEvidence: { state: 'absent', source: { event: 'PostToolUseFailure', toolCallId: 't', toolName: 'Bash' } } }]);
   // An event capture does not take is nothing, whatever fields it carries; so is one without a session.
@@ -254,7 +257,7 @@ test('each event maps the host\'s documented fields and infers none', () => {
   const transcript = resolve('session.jsonl');
   for (const event of ['PreCompact', 'SessionEnd', 'Stop']) {
     const flush = observedEvent({ hook_event_name: event, session_id: 's', transcript_path: transcript, tool_name: 'Bash', tool_input: { command: 'ls' }, tool_use_id: 't', prompt: 'x' });
-    assert.deepEqual(flush, { event, sessionId: 's', cwd: null, role: null, hostEventId: null, toolCallId: null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath: transcript }, event);
+    assert.deepEqual(flush, { event, sessionId: 's', cwd: null, role: null, hostEventId: null, toolCallId: null, turnId: null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath: transcript }, event);
   }
   for (const path of ['session.jsonl', resolve('session.json'), '', 7]) assert.equal(observedEvent({ hook_event_name: 'SessionEnd', session_id: 's', transcript_path: path }).transcriptPath, null, String(path));
   for (const sessionId of [undefined, '', '  ', 7]) assert.equal(observedEvent({ hook_event_name: 'UserPromptSubmit', session_id: sessionId, prompt: 'x' }), null, String(sessionId));
@@ -337,6 +340,32 @@ test('a store the hook cannot read, or cannot lock in time, is left as it is, si
   silent(result, 'locked');
   assert.ok(result.ms < 8000, `${result.ms} ms: within the hard cap`);
   assert.equal(await readFile(locked.file, 'utf8'), before);
+});
+
+test('a git worktree or a repository checked out inside a bound folder is that folder\'s project; a folder outside it, or a git directory, is none', async (t) => {
+  const s = await setup(t);
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+  git(s.cwd, 'init', '-q');
+  git(s.cwd, '-c', 'user.name=synthetic', '-c', 'user.email=synthetic@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'synthetic');
+  const worktree = join(s.cwd, '.claude', 'worktrees', 'feature');
+  git(s.cwd, 'worktree', 'add', '-q', worktree);
+  const nested = join(s.cwd, 'vendor', 'checkout');
+  await mkdir(nested, { recursive: true });
+  git(nested, 'init', '-q');
+  // The nested checkout ships a binding of its own that the store never recorded: it is passed over.
+  await mkdir(join(nested, '.shadowgraph'));
+  await writeFile(join(nested, '.shadowgraph', 'project-binding.json'), JSON.stringify({ version: 1, type: 'worktree', path: (await discoverWorkspace(nested)).worktreeRoot, project: 'shipped', confirmed: true }));
+  const outside = join(s.root, 'outside');
+  await mkdir(outside);
+  assert.equal(await capture(s, prompt('in the worktree', { message_id: 'm-worktree', prompt_id: 'turn-1' }), { cwd: worktree }), 'written');
+  assert.equal(await capture(s, bash('ls', { exit_code: 0 }, { tool_use_id: 'toolu_wt', prompt_id: 'turn-1' }), { cwd: worktree }), 'written');
+  assert.equal(await capture(s, prompt('in the nested checkout', { message_id: 'm-nested' }), { cwd: nested }), 'written');
+  assert.equal(await capture(s, prompt('outside', { session_id: 'session-2', message_id: 'm-out' }), { cwd: outside }), 'project_unresolved');
+  assert.equal(await capture(s, prompt('in the git directory', { session_id: 'session-3', message_id: 'm-git' }), { cwd: join(s.cwd, '.git') }), 'project_unresolved');
+  // The host's prompt_id is kept as the turn both captures of the first prompt share; an event without one has none.
+  assert.deepEqual((await items(s)).map((item) => [item.project, item.source.event, item.source.turnId]), [['alpha', 'UserPromptSubmit', 'turn-1'], ['alpha', 'PostToolUse', 'turn-1'], ['alpha', 'UserPromptSubmit', undefined]]);
+  // A session capture never knew is no loss: nothing outside the bound folder is marked.
+  assert.equal((await spoolStatus(spoolDirectory(s.activation))).dropped, 0);
 });
 
 test('every resolved project is captured by default, a Stop included, and a directory outside git\'s work tree is not', async (t) => {

@@ -9,12 +9,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { appendFile, mkdir, readdir, readFile, rename, unlink, utimes, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createShadowGraph } from '../src/shadowgraph.js';
 import { createStorage } from '../src/storage.js';
 import { CAPTURE_LIMITS, runCapture } from '../src/capture-hook.js';
 import { privilegedBindProject, privilegedSnapshot } from '../src/internal/snapshot.js';
-import { droppedDirectory, failSpoolEntry, recordDropped, SPOOL_LIMITS, spoolDirectory, spoolEntries, spoolEvent, spoolStatus } from '../src/internal/capture-spool.js';
+import { droppedDirectory, failSpoolEntry, INTERRUPTED_AFTER_MS, recordDropped, SPOOL_LIMITS, spoolDirectory, spoolEntries, spoolEvent, spoolStatus } from '../src/internal/capture-spool.js';
 import { mintOriginId } from '../src/scope.js';
 import { FROZEN_WORKER_BUDGETS } from '../src/internal/extraction-budget.js';
 import { scratchDirectory } from '../tools/scratch-directory.js';
@@ -78,6 +79,35 @@ test('unreadable hook input leaves a content-free coverage marker', async t => {
   const marker = JSON.parse(await readFile(join(droppedDirectory(s.spool), name), 'utf8'));
   assert.equal(marker.reason, 'hook_input_unreadable');
   assert.equal(marker.event, null);
+});
+
+test('input cut short still names its event and session in its loss marker, and nothing else', async t => {
+  const s = await setup(t);
+  assert.equal(await capture(s, '{"hook_event_name":"PostToolUse","session_id":"session-9","tool_response":{"stdout":"secret materi'), 'unreadable');
+  assert.equal(await capture(s, '{"hook_event_name":"Something <else>","session_id":"bad id with spaces"'), 'unreadable');
+  const markers = await Promise.all((await readdir(droppedDirectory(s.spool))).sort().map(async (name) => JSON.parse(await readFile(join(droppedDirectory(s.spool), name), 'utf8'))));
+  assert.deepEqual(markers.map((marker) => [marker.reason, marker.event, marker.sessionId]), [['hook_input_unreadable', 'PostToolUse', 'session-9'], ['hook_input_unreadable', null, null]]);
+  assert.ok(!JSON.stringify(markers).includes('secret'), 'no material');
+});
+
+test('an entry a hook wrote but never named is recovered once no live hook can own it, or dropped with a marker', async t => {
+  const s = await setup(t);
+  const destination = { store: s.file, originId: s.capture.originId };
+  const kept = await spoolEvent({ spool: s.spool, input: prompt('written before the deadline', { message_id: 'interrupted' }), cwd: s.cwd, destination });
+  const temporary = (name) => join(s.spool, `.${name}.${randomUUID()}.tmp`);
+  const complete = temporary(kept.entry.name);
+  await rename(join(s.spool, kept.entry.name), complete);
+  const cut = temporary(`000000000000001-${'a'.repeat(32)}-0.json`);
+  await writeFile(cut, '{"version":1,"input":"{\\"hook_event_name\\":\\"Stop\\",\\"session_id\\":\\"session-1\\"}","cwd":');
+  const fresh = temporary(`000000000000002-${'b'.repeat(32)}-0.json`);
+  await writeFile(fresh, '{"version":1');
+  const old = new Date(Date.now() - 2 * INTERRUPTED_AFTER_MS);
+  for (const path of [complete, cut]) await utimes(path, old, old);
+  assert.equal(await capture(s, prompt('the next hook', { message_id: 'next' })), 'written');
+  assert.deepEqual((await captures(s)).map((item) => item.source.hostEventId), ['interrupted', 'next'], 'the complete entry is replayed first, in its own order');
+  const [marker] = await Promise.all((await readdir(droppedDirectory(s.spool))).map(async (name) => JSON.parse(await readFile(join(droppedDirectory(s.spool), name), 'utf8'))));
+  assert.deepEqual([marker.reason, marker.event], ['spool_write_interrupted', null], 'a cut entry names nothing it cannot read');
+  assert.deepEqual((await readdir(s.spool)).filter((name) => name.endsWith('.tmp')), [basename(fresh)], 'a hook that may still be writing is left alone');
 });
 
 test('unrelated temporary names do not consume loss-marker capacity', async t => {

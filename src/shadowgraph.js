@@ -1132,7 +1132,9 @@ export function createShadowGraph(options = {}) {
     if (withheld) return { refused: { reason: SESSION_WITHHELD }, changed: false };
     const observed = {
       event: source.event, sessionId: source.sessionId, role: source.role ?? null,
-      hostEventId: source.hostEventId ?? null, toolCallId: source.toolCallId ?? null, turnIndex: source.turnIndex ?? null
+      hostEventId: source.hostEventId ?? null, toolCallId: source.toolCallId ?? null, turnIndex: source.turnIndex ?? null,
+      // The host turn an item belongs to, kept only when named: older items have none.
+      ...(named(source.turnId) ? { turnId: source.turnId } : {})
     };
     const identifiedBy = CAPTURE_EVENT_IDENTITY[observed.event];
     const hostIdentity = identifiedBy === 'session' ? ['session']
@@ -1536,7 +1538,7 @@ export function createShadowGraph(options = {}) {
       const projectFields = (value, names) => Object.fromEntries(names.filter((name) => value?.[name] !== undefined).map((name) => [name, clone(value[name])]));
       return {
         ...projectFields(item, ['id', 'kind', 'schemaVersion', 'project', 'attribution', 'originId', 'state', 'occurrenceSeq', 'observedAt', 'createdAt', 'updatedAt', 'blockedReason', 'attempts', 'sourceIdentity']),
-        source: projectFields(item.source, ['event', 'sessionId', 'role', 'hostEventId', 'toolCallId', 'turnIndex']),
+        source: projectFields(item.source, ['event', 'sessionId', 'role', 'hostEventId', 'toolCallId', 'turnIndex', 'turnId']),
         observation: projectFields(item.observation, ['host', 'hostVersion', 'toolName', 'outcome']),
         expiresAt: effectiveCaptureExpiry(item, retentionPolicy()), rawAvailable,
         ...(item.extractionOutput ? { extractionOutput: {
@@ -1593,7 +1595,8 @@ export function createShadowGraph(options = {}) {
     const { sessions, session, held } = captureSession(item.originId, item.source.sessionId, item.project);
     const nextSession = {
       ...(session ?? newCaptureSession(item.originId, item.source.sessionId, item)), occurrenceSeqHighWater: held, updatedAt: at,
-      cursor: { ...(session?.cursor ?? {}), anchor: null, blocked: session?.cursor?.blocked ?? { reason: 'capture_deleted', at } }
+      // A session that left its project would read again once back: deletion stops it for good.
+      cursor: { ...(session?.cursor ?? {}), anchor: null, blocked: session?.cursor?.blocked && session.cursor.blocked.reason !== 'session_left_project' ? session.cursor.blocked : { reason: 'capture_deleted', at } }
     };
     extras.set(CAPTURE_SESSIONS, session ? sessions.map((entry) => entry === session ? nextSession : entry) : [...sessions, nextSession]);
   }
@@ -1842,7 +1845,9 @@ export function createShadowGraph(options = {}) {
       return write({ ...cursor, blocked: { reason: 'session_left_project', at } });
     }
     // A self-event only checks the project.
-    if (input.selfEvent === true || !agrees || cursor?.blocked || file === null) return result;
+    if (input.selfEvent === true || !agrees || file === null) return result;
+    // Only a session that left its project reads again, once back (below).
+    if (cursor?.blocked && !(cursor.blocked.reason === 'session_left_project' && cursorShape(cursor))) return result;
 
     // A Stop's transcript copy can arrive after any current EOF or stopMark.
     // Once its raw expires there is no safe text reconciliation, including for
@@ -1905,6 +1910,15 @@ export function createShadowGraph(options = {}) {
     // there next is anchored where it is found, never read from its start,
     // since it may carry history from before the session's first capture (C-2).
     if (file.missing) return result;
+    // Back in its project, a session reads on from the transcript's end as it
+    // is now: what was written while it was elsewhere is never read, and the
+    // time since its last read is a gap (session_left_project).
+    if (cursor.blocked) {
+      const end = lineEnd();
+      if (end !== null) anchored(end, cursor.transcriptGeneration + 1, 'session_left_project');
+      result.reanchored = result.changed;
+      return result;
+    }
     if (cursor.activatedAt !== input.activatedAt) {
       const end = lineEnd();
       if (end !== null) anchored(end, cursor.transcriptGeneration + 1, 'transcript_reanchored');

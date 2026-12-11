@@ -243,9 +243,11 @@ export function deliveryDeadlineMs(env = process.env) {
 
 // The hook's input: one JSON object, a leading byte-order mark allowed. Reading
 // stops as soon as it parses, at the size limit, or after a short wait, so a
-// host that leaves stdin open never holds the hook.
+// host that leaves stdin open never holds the hook. Past the limit it resolves
+// '' -- or, with `keepPrefix`, the limit's worth of text, which never parses
+// and still names its event for the loss marker capture records.
 const unmarked = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
-export function readHookInput(stream = process.stdin, { limit = HOOK_INPUT_LIMIT_BYTES, waitMs = HOOK_INPUT_WAIT_MS } = {}) {
+export function readHookInput(stream = process.stdin, { limit = HOOK_INPUT_LIMIT_BYTES, waitMs = HOOK_INPUT_WAIT_MS, keepPrefix = false } = {}) {
   if (stream.isTTY) return Promise.resolve('');
   return new Promise((done) => {
     const chunks = [];
@@ -261,7 +263,7 @@ export function readHookInput(stream = process.stdin, { limit = HOOK_INPUT_LIMIT
     const timer = setTimeout(() => finish(Buffer.concat(chunks).toString('utf8')), waitMs);
     stream.on('data', (chunk) => {
       size += chunk.length;
-      if (size > limit) return finish('');
+      if (size > limit) return finish(keepPrefix ? Buffer.concat([...chunks, chunk]).subarray(0, limit).toString('utf8') : '');
       chunks.push(chunk);
       const text = Buffer.concat(chunks).toString('utf8');
       try { JSON.parse(unmarked(text)); finish(text); } catch {}

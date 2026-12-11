@@ -146,7 +146,8 @@ export function observedEvent(payload) {
   if (!isObject(payload) || !CAPTURED_EVENTS.includes(payload.hook_event_name) || !named(payload.session_id)) return null;
   const event = payload.hook_event_name;
   const transcriptPath = named(payload.transcript_path) && isAbsolute(payload.transcript_path) && payload.transcript_path.toLowerCase().endsWith('.jsonl') ? payload.transcript_path : null;
-  const base = { event, sessionId: payload.session_id, cwd: named(payload.cwd) ? payload.cwd : null, role: null, hostEventId: null, toolCallId: null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath };
+  // The host's prompt_id names the user prompt an event belongs to: every capture of one turn shares it.
+  const base = { event, sessionId: payload.session_id, cwd: named(payload.cwd) ? payload.cwd : null, role: null, hostEventId: null, toolCallId: null, turnId: named(payload.prompt_id) ? payload.prompt_id : null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath };
   if (event === 'UserPromptSubmit') return named(payload.prompt) ? { ...base, role: promptRole(payload.prompt), hostEventId: named(payload.message_id) ? payload.message_id : null, prompt: payload.prompt, text: payload.prompt } : null;
   if (event === 'Stop') return named(payload.last_assistant_message) ? { ...base, role: 'assistant', text: payload.last_assistant_message } : base;
   if (event === 'PreCompact' || event === 'SessionEnd') return base;
@@ -226,9 +227,11 @@ export async function openTranscript(path) {
 // capture record names, under one hold of its fence with no revision retries
 // (design review D-2), or nothing at all. Nothing is written for a store
 // inside a repository (§21.3), for a project not resolved from a worktree
-// binding the store itself recorded (D-5) or not covered (OD-3) -- except that
-// a session's transcript stops being read once an event comes from there --
-// for a refusal that changes nothing, or when too little time is left to
+// binding the store itself recorded (D-5), at the work tree's root or a folder
+// holding it, or not covered (OD-3) -- except that a session's transcript
+// stops being read while its events come from there, and an event of a session
+// already captured that resolves no project leaves a content-free drop marker
+// -- for a refusal that changes nothing, or when too little time is left to
 // finish the commit (D-3). A ShadowGraph self-event is counted and nothing
 // else. A host re-delivery of an item already held writes nothing new. `post`
 // tells the thread keeping the deadline when the store is entered and left.
@@ -245,7 +248,7 @@ export async function runCapture({ capture, input, deadline, record = null, regi
     payload = JSON.parse(input.charCodeAt(0) === 0xfeff ? input.slice(1) : input);
     event = observedEvent(payload);
   } catch {
-    if (record !== null) await recordDropped({ spool: spoolDirectory(record), reason: 'hook_input_unreadable', at: now() });
+    if (record !== null) await recordDropped({ spool: spoolDirectory(record), reason: 'hook_input_unreadable', input: namedInput(input), at: now() });
     return 'unreadable';
   }
   if (event === null) return 'not_captured';
@@ -285,6 +288,13 @@ export async function runCapture({ capture, input, deadline, record = null, regi
     return outcome;
   }
   return drainSpool({ ...common, spool, own: kept.entry, destination, report });
+}
+
+// What input that does not parse (cut short, or more than the reader takes)
+// still names of its event and session, so its loss marker says whose it was.
+function namedInput(text) {
+  const event = /"hook_event_name"\s*:\s*"([A-Za-z]+)"/u.exec(text)?.[1];
+  return JSON.stringify({ hook_event_name: CAPTURED_EVENTS.includes(event) ? event : null, session_id: /"session_id"\s*:\s*"([\w-]{1,128})"/u.exec(text)?.[1] ?? null });
 }
 
 // Whether the store's control ledger records a deletion or restore still to
@@ -466,6 +476,7 @@ async function captureEvent({ capture, payload, event, deadline, record, registr
     return 'out_of_time';
   }
   let outcome = 'written';
+  let unattributed = false;
   const skip = (why) => { outcome = why; return null; };
   let store;
   post('enter');
@@ -509,6 +520,8 @@ async function captureEvent({ capture, payload, event, deadline, record, registr
         } catch { return null; }
       };
       if (project === null) {
+        // A session capture already knows lost this event: its marker says so.
+        unattributed = bound === null && Boolean(session);
         changed = Boolean(cursor({})?.changed) || changed;
         if (!changed) return skip(bound === null ? 'project_unresolved' : 'not_covered');
         outcome = 'transcript_stopped';
@@ -528,7 +541,7 @@ async function captureEvent({ capture, payload, event, deadline, record, registr
             const toolEvent = event.event === 'PostToolUse' || event.event === 'PostToolUseFailure';
             const result = privilegedRecordCapture(graph, {
               project, originId: capture.originId, text: event.text, sourceIdentity: classified.sourceIdentity,
-              source: { ...source, role: event.role, hostEventId: event.hostEventId, toolCallId: event.toolCallId },
+              source: { ...source, role: event.role, hostEventId: event.hostEventId, toolCallId: event.toolCallId, ...(event.turnId ? { turnId: event.turnId } : {}) },
               observation: { host: 'claude-code', hostVersion: null, toolName: event.toolName, cwd: event.cwd, outcome: event.outcome, ...provenance },
               admission: { limits: admissionLimits(capture.limits), storeBytes },
               // The writer's split is rendered from these fields. They are not stored.
@@ -552,12 +565,13 @@ async function captureEvent({ capture, payload, event, deadline, record, registr
       if (now() + commitCost() > deadline) return skip('out_of_time');
       return privilegedSnapshot(graph);
     });
-    return outcome;
   } finally {
     store?.close?.();
     transcript?.close?.();
     post('leave');
   }
+  if (unattributed && record) await recordDropped({ spool: spoolDirectory(record), reason: 'project_unresolved', input: JSON.stringify({ hook_event_name: event.event, session_id: event.sessionId }), at: now() });
+  return outcome;
 }
 
 // Shared by the CLI lifecycle verbs. The exact activation store is the only
