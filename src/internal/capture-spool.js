@@ -132,8 +132,28 @@ export async function dropSpoolEntry(spool, entry, reason, detail = null) {
   return null;
 }
 
+// A hook stopped at its deadline between writing an entry and naming it leaves
+// the entry's temporary file (writeOwnerOnly). Once older than any live hook,
+// a complete one is named and waits like any entry; any other is dropped with
+// a marker, so the loss is counted, not silent.
+const INTERRUPTED = /^\.(\d{15}-[0-9a-f]{32}-\d+\.json)\.[0-9a-f-]{36}\.tmp$/u;
+export const INTERRUPTED_AFTER_MS = 60_000;
+async function recoverInterrupted(spool, now) {
+  for (const name of await readdir(spool).catch(() => [])) {
+    const match = INTERRUPTED.exec(name);
+    const path = join(spool, name);
+    if (!match || now - ((await stat(path).catch(() => null))?.mtimeMs ?? now) < INTERRUPTED_AFTER_MS) continue;
+    let value = null;
+    try { value = JSON.parse(await readFile(path, 'utf8')); } catch {}
+    if (value?.version === 1 && typeof value.input === 'string' && typeof value.cwd === 'string' && await rename(path, join(spool, match[1])).then(() => true, () => false)) continue;
+    await recordDropped({ spool, reason: 'spool_write_interrupted', input: typeof value?.input === 'string' ? value.input : null });
+    await unlink(path).catch(() => {});
+  }
+}
+
 // Entries past the age limit are dropped with a marker, the oldest first.
 export async function expireSpool(spool, now = Date.now()) {
+  await recoverInterrupted(spool, now);
   let dropped = 0;
   for (const entry of await spoolEntries(spool)) {
     if (now - entry.at < SPOOL_LIMITS.maxAgeMs) break;

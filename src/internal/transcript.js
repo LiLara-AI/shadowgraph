@@ -27,8 +27,9 @@ export const TRANSCRIPT_ANCHOR_BYTES = 64;
 // The events at which the cursor reads: a turn's end, the host's compaction
 // and the session's end. Any other event only anchors it.
 export const TRANSCRIPT_TRIGGERS = Object.freeze(['Stop', 'PreCompact', 'SessionEnd']);
-// Why part of a transcript was not read (§12.2, §22.7): the first two stop a
-// session's reading for good; the rest are periods a session's record keeps.
+// Why part of a transcript was not read (§12.2, §22.7): the first stops a
+// session's reading for good, the second until the session is back in its
+// project; the rest are periods a session's record keeps.
 export const TRANSCRIPT_GAP_REASONS = Object.freeze([
   'transcript_unrecognised', 'session_left_project', 'transcript_rewritten', 'transcript_reanchored',
   'transcript_incomplete_at_end', 'transcript_line_oversized', 'tool_calls_not_captured'
@@ -41,7 +42,8 @@ const named = (value) => typeof value === 'string' && value.trim() !== '';
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 export const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-// Why a session's transcript stopped being read for good, and when.
+// Why a session's transcript stopped being read, and when: for good, except
+// session_left_project, which a session back in its project ends.
 const BLOCK_REASONS = Object.freeze(['transcript_unrecognised', 'session_left_project', 'raw_expired', 'capture_deleted']);
 export const cursorBlock = (blocked) => isObject(blocked) && BLOCK_REASONS.includes(blocked.reason) && isValidIsoInstant(blocked.at);
 // Whether a cursor has the shape this build writes (PR-36 design §4). One a

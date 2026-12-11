@@ -674,6 +674,11 @@ test('the hook input is read until it parses, up to a size limit, and for a shor
   const refused = readHookInput(oversized, { limit: 64, waitMs: 60_000 });
   oversized.write(' '.repeat(100));
   assert.equal(await within(refused, 2000), '');
+  // Capture's reader keeps the limit's worth, which never parses and still names its event.
+  const kept = new PassThrough();
+  const prefix = readHookInput(kept, { limit: 64, waitMs: 60_000, keepPrefix: true });
+  kept.write(`{"hook_event_name":"PostToolUse",${' '.repeat(100)}`);
+  assert.equal(await within(prefix, 2000), `{"hook_event_name":"PostToolUse",${' '.repeat(64 - 33)}`);
 });
 
 test('--hook reads no input at all unless delivery is active', async (t) => {

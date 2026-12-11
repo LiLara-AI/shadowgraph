@@ -89,10 +89,23 @@ export async function bindWorkspaceProject(graph, store, workspace, input) {
 export function accessContext(graph, args, surface, workspace, { confirmedByStore = false } = {}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const { binding: ignoredBinding, surface: ignoredSurface, ...input } = args;
-  const found = confirmedByStore && workspace.outsideWorkTree ? null : resolveFileBinding(workspace, confirmedByStore ? ['worktree'] : undefined);
-  const confirmed = !confirmedByStore || privileged.privilegedResolveProjectBinding(graph, { worktreeRoot: workspace.worktreeRoot, commonDir: null })?.project === found?.project;
-  const binding = found && confirmed ? found : null;
+  const binding = confirmedByStore ? storeConfirmedBinding(graph, workspace) : resolveFileBinding(workspace);
   return { ...input, ...(binding ? { binding } : {}), surface };
+}
+
+// The nearest worktree binding the store has also recorded, at the work tree's
+// root or a folder holding it: a git worktree kept inside a bound folder, or a
+// repository checked out there, is that folder's project. A binding file the
+// store has not recorded chooses nothing and is passed over, so a folder
+// outside every bound one still resolves to none. A git directory's insides
+// are no work tree, and resolve to none as before.
+function storeConfirmedBinding(graph, workspace) {
+  if (workspace.outsideWorkTree || workspace.worktreeRoot.split(/[\\/]/u).some((part) => /^\.git$/iu.test(part))) return null;
+  for (let root = workspace.worktreeRoot; ; root = dirname(root)) {
+    const found = resolveFileBinding({ worktreeRoot: root }, ['worktree']);
+    if (found && privileged.privilegedResolveProjectBinding(graph, { worktreeRoot: root, commonDir: null })?.project === found.project) return found;
+    if (dirname(root) === root) return null;
+  }
 }
 
 // The save's existing destination fence and expected revision are the commit
