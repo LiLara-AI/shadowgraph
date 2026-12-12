@@ -287,6 +287,21 @@ const CLEANUP_BOUND_MS = 1000;
 const BUDGET_STOPS = Object.freeze(['drain_items', 'drain_calls', 'window_calls', 'drain_time']);
 export const CLEANUP_BOUND_FOR_TESTS = Symbol('extraction cleanup bound (tests only)');
 
+// Capture hooks hold the store for a moment on every tool call. A drain step
+// that meets one waits its turn instead of ending the drain: on 2026-12-12 a
+// one-second lock wait that ran out right after a claim ended the drain with
+// the claim still held, so its session's turn waited for the whole lease, and
+// a trigger's drain ended before doing anything. The lock is taken before a
+// step reads anything, so a step that timed out did nothing and is tried again;
+// each try waits the lock bound again, and the drain's signal ends the tries.
+const STORE_TRIES = 30;
+async function whenStoreFree(step, signal) {
+  for (let tries = 1; ; tries += 1) {
+    try { return await step(); }
+    catch (error) { if (error?.code !== 'storage_lock_timeout' || tries >= STORE_TRIES || signal.aborted) throw error; }
+  }
+}
+
 // Internal bounded drain. PR41 supplies activation/deactivation checks and the
 // production trigger; synthetic callers here never imply real-host approval.
 export async function runExtractionDrain(options) {
@@ -332,17 +347,17 @@ export async function runExtractionDrain(options) {
       budget.check(); if (options.guard && !await awaitWorkerStep(options.guard, signal)) return blocked('drain_stopped');
       for (const scope of scopes) {
         budget.check();
-        if ((await setAsideToolCalls({ ...options, project: scope.project, originId: scope.originId, signal })).more) setAsideMore = true;
+        if ((await whenStoreFree(() => setAsideToolCalls({ ...options, project: scope.project, originId: scope.originId, signal }), signal)).more) setAsideMore = true;
       }
       for (;;) {
         budget.check(); if (options.guard && !await awaitWorkerStep(options.guard, signal)) return blocked('drain_stopped'); budget.check();
-        claimed = await claimCapture({ ...options, signal, leaseMs: 300000, journalCeiling: budget.budgets.journalEntriesPerSession, beforeClaim: input => budget.admit(input) });
+        claimed = await whenStoreFree(() => claimCapture({ ...options, signal, leaseMs: 300000, journalCeiling: budget.budgets.journalEntriesPerSession, beforeClaim: input => budget.admit(input) }), signal);
         if (claimed.status !== 'claimed') {
           if (claimed.passedOver) overCeilingInScope = true;
           claimed = null;
           // A scope that settled a refusal says so, so a provider refusing every item is visible, not a quiet idle;
           // a session passed over at its ceiling is named the same way, after the scope's other work is done.
-          const storeReceiptWritten = await recordWorkerStatus({ ...options, signal }, refusedInScope ? 'provider_refusal' : overCeilingInScope ? 'session_journal' : null);
+          const storeReceiptWritten = await whenStoreFree(() => recordWorkerStatus({ ...options, signal }, refusedInScope ? 'provider_refusal' : overCeilingInScope ? 'session_journal' : null), signal);
           overCeilingAny ||= overCeilingInScope;
           if (++scopeIndex < scopes.length) { selectScope(); refusedInScope = false; overCeilingInScope = false; continue; }
           // A session left at its ceiling is ordinary operation, named here and in its scope's status, not a stop.
@@ -353,7 +368,7 @@ export async function runExtractionDrain(options) {
         const response = await invokeWithRetry({ request: extractionRequest(claimed.item, claimed.text, options, claimed), signal, sleep: options.sleep,
           reserve: () => budget.reserve(), invoke: async request => {
             budget.check();
-            if (options.guard && !await awaitWorkerStep(options.guard, signal) || !await claimIsCurrent({ ...options, signal }, claimed)) return { status: 'blocked', blockedReason: 'drain_stopped' };
+            if (options.guard && !await awaitWorkerStep(options.guard, signal) || !await whenStoreFree(() => claimIsCurrent({ ...options, signal }, claimed), signal)) return { status: 'blocked', blockedReason: 'drain_stopped' };
             budget.check();
             const identity = { invocationId: randomUUID(), correlationToken, leaseId: claimed.leaseId, from: clock(options), to: claimed.lease.leaseExpiresAt };
             await registerInvocation(identity, { env: options.env, now: () => Date.parse(clock(options)) });
@@ -367,7 +382,7 @@ export async function runExtractionDrain(options) {
         if (response.status === 'blocked' && response.blockedReason !== 'provider_refusal') return blocked(response.blockedReason);
         held = response.status === 'blocked' ? response : null;
         budget.check(); if (options.guard && !await awaitWorkerStep(options.guard, signal)) return blocked('drain_stopped'); budget.check();
-        const result = await commitCapture({ ...options, signal, attemptCount: attempts, journalCeiling: budget.budgets.journalEntriesPerSession }, claimed, response);
+        const result = await whenStoreFree(() => commitCapture({ ...options, signal, attemptCount: attempts, journalCeiling: budget.budgets.journalEntriesPerSession }, claimed, response), signal);
         claimed = null; held = null;
         if (result.status === 'provider_refusal') refusedInScope = true;
         // Its session passed the ceiling while the item was out (a capture recorded since the claim): the item is
