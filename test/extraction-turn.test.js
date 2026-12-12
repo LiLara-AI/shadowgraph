@@ -161,6 +161,7 @@ test('a Stop is claimed with its turn, the mid-turn text waits for it, and the s
   // Unprompted, the model titled most records itself and each was rejected whole (2026-12-12).
   assert.match(request.prompt, /attempt uses solution, result and reason; memory uses text\. Use no other field and no title/);
   assert.match(request.prompt, /character for character, with backticks/);
+  assert.match(request.prompt, /or a command or tool input on its own/, 'a bare shell command is not a memory');
   const value = { records: [
     { kind: 'decision', fields: fields(claim.id, [['chosen', chosen], ['alternative', alternative], ['reason', reason]]) },
     { kind: 'attempt', outcome: 'failed', fields: fields(claim.id, [['solution', 'Run the CSV tests -- error: Exit code 1 expected 4 fields, got 3'], ['result', 'The CSV tests failed with "expected 4 fields, got 3" before the change'], ['reason', midTurn]]) }
