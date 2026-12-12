@@ -267,3 +267,18 @@ test('Codex mid-turn text never waits for a Stop: the Codex wrapper records none
   assert.equal(claim.id, prompt.id);
   assert.equal(claim.turn, undefined);
 });
+
+test('a reason said as the rejected option\'s own is kept even when it names no word of it', () => {
+  // The live turn of 2026-12-12: the reason shares no content word with the option it rejects.
+  const option = 'replacing only the comma with a dot';
+  const why = '`"1.234,56"` turns into `"1.234.56"`, which is still `NaN`.';
+  const stop = { id: 'capture_stop', source: { event: 'Stop', role: 'assistant' } };
+  const text = `[user asked]\nParse "1.234,56".\n\n[assistant reported at the end of the turn]\n**Decision:** remove the thousands dots, then swap the comma for a dot.\n**Rejected:** ${option}, because ${why}\nPlain parsing returns NaN for both inputs.`;
+  const turn = { memberRefs: ['capture_ask'] };
+  const decide = reason => prepareExtraction(stop, text, { records: [{ kind: 'decision', fields: fields(stop.id, [
+    ['chosen', 'remove the thousands dots, then swap the comma for a dot.'], ['alternative', option], ['reason', reason]]) }] }, { ...quoted, turn }).records[0];
+  assert.deepEqual(decide(why).alternatives.map(({ label, reasonRejected }) => ({ label, reasonRejected })), [{ label: option, reasonRejected: why }]);
+  assert.equal(decide(`because ${why}`).alternatives[0].reasonRejected, `because ${why}`);
+  // Words said elsewhere, not as the option's reason, are not linked to it.
+  assert.equal(decide('Plain parsing returns NaN for both inputs.').alternatives[0].reasonRejected, undefined);
+});
