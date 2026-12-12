@@ -85,7 +85,8 @@ test('Windows workspace host explicitly selects a sandbox backend without disabl
 test('failed memory recovers while the session is idle and the next task automatically receives it', async t => {
   const f = await fixture(t); let available = false, hostCalls = 0, failures = 0, recovered, timeout, failed, completed = 0;
   const failureObserved = new Promise(resolve => { failed = resolve; });
-  const ready = new Promise((resolve, reject) => { recovered = resolve; timeout = setTimeout(() => reject(new Error('automatic recovery timeout')), 6000); });
+  // Hang guard only: recovery took 4.9-6.3s on a loaded Windows machine (2026-12-12), so 6s failed spuriously.
+  const ready = new Promise((resolve, reject) => { recovered = resolve; timeout = setTimeout(() => reject(new Error('automatic recovery timeout')), 30000); });
   t.after(() => clearTimeout(timeout));
   const prompts = { async *[Symbol.asyncIterator]() {
     yield 'Lunar checksum fixture uses P9.';
