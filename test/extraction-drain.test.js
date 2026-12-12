@@ -276,6 +276,63 @@ for (const type of ['json', 'sqlite']) {
     assert.deepEqual(armedWith(timeouts, unseamed), [1000], 'a later drain without the seam is armed with the production bound');
   });
   // The ceiling is read again at completion: a conversation capture recorded while the item was out passes it.
+  // Live 2026-12-12: a capture hook held the store for longer than the worker's
+  // 1 s lock wait just as a model answer came back; the answer was dropped and
+  // its claim held its session's turn for the whole lease. The commit now waits
+  // its turn: the paid answer lands, once, and nothing is left processing.
+  test(`drain ${type}: a model answer is committed when a capture briefly holds the store past the lock wait`, { ...skip, timeout: 30_000 }, async t => {
+    const f = await setup(t, type, 1); let calls = 0, holder;
+    const extract = async () => {
+      calls++;
+      const store = await createStorage(f.options), io = storeIo(store);
+      let held; const entered = new Promise(resolve => { held = resolve; });
+      holder = io.run(async () => { held(); await new Promise(resolve => setTimeout(resolve, 1500)); }).finally(() => store.close());
+      await entered;
+      return f.response;
+    };
+    const result = await runExtractionDrain({ ...f.options, lockTimeoutMs: 1000, executor: { extract } });
+    await holder;
+    assert.deepEqual(result, { status: 'idle', completed: 1, storeReceiptWritten: true }, JSON.stringify(result));
+    assert.equal(calls, 1); assert.equal(await usageCalls(f.options.env), 1);
+    const data = await f.read();
+    assert.deepEqual(data.records.filter(x => x.kind === 'capture').map(x => [x.state, x.lease]), [['extracted', null]]);
+  });
+  // The store held for longer than one lock wait: at a drain's start (a trigger
+  // meeting a busy store), and between a claim and its model call (the check
+  // that the claim is current). Resolves once the lock is held, to { done }
+  // (wrapped: a promise returned bare would be awaited too).
+  const holdStore = async (f, ms, lockTimeoutMs) => {
+    const store = await createStorage({ ...f.options, ...(lockTimeoutMs === undefined ? {} : { lockTimeoutMs }) }), io = storeIo(store);
+    let held; const entered = new Promise(resolve => { held = resolve; });
+    const done = io.run(async () => { held(); await new Promise(resolve => setTimeout(resolve, ms)); }).finally(() => store.close());
+    await Promise.race([entered, done]); return { done };
+  };
+  test(`drain ${type}: a drain that starts while a capture holds the store waits its turn and does its work`, { ...skip, timeout: 30_000 }, async t => {
+    const f = await setup(t, type, 1); let calls = 0;
+    const holder = await holdStore(f, 3000);
+    const result = await runExtractionDrain({ ...f.options, lockTimeoutMs: 1000, executor: { extract: async () => { calls++; return f.response; } } });
+    await holder.done;
+    assert.deepEqual(result, { status: 'idle', completed: 1, storeReceiptWritten: true }, JSON.stringify(result));
+    assert.equal(calls, 1);
+    assert.deepEqual((await f.read()).records.filter(x => x.kind === 'capture').map(x => [x.state, x.lease]), [['extracted', null]]);
+  });
+  test(`drain ${type}: a claim is not stranded when a capture holds the store just before its model call`, { ...skip, timeout: 30_000 }, async t => {
+    const f = await setup(t, type, 1); let calls = 0, guards = 0, holder;
+    // After the claim, the first guard called with the store free (not the one a
+    // commit calls under its own lock) is the invocation's, right before the claim check.
+    const guard = async () => {
+      if (++guards >= 3 && !holder) {
+        try { holder = await holdStore(f, 3000, 0); }
+        catch (error) { if (!['storage_lock_timeout', 'storage_lock_reentrant'].includes(error?.code)) throw error; }
+      }
+      return true;
+    };
+    const result = await runExtractionDrain({ ...f.options, lockTimeoutMs: 1000, guard, executor: { extract: async () => { calls++; return f.response; } } });
+    assert.ok(holder, 'the store was held before the claim check'); await holder.done;
+    assert.deepEqual(result, { status: 'idle', completed: 1, storeReceiptWritten: true }, JSON.stringify(result));
+    assert.equal(calls, 1); assert.equal(await usageCalls(f.options.env), 1);
+    assert.deepEqual((await f.read()).records.filter(x => x.kind === 'capture').map(x => [x.state, x.lease]), [['extracted', null]]);
+  });
   test(`drain ${type}: a capture recorded while an item is out costs nothing until sent; the ceiling then passes the session over`, skip, async t => {
     const f = await setup(t, type, 1, { journalEntriesPerSession: 1 });
     const response = { ...f.response, value: { records: [{ kind: 'memory', fields: [{ name: 'text', text: 'Synthetic observation 0.', sourceRef: f.items[0].id }] }] } };
