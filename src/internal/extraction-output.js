@@ -184,7 +184,7 @@ function contextualInterpretation(proposed, item, source) {
   // of it, and an assistant's report keeps its choice the same way.
   if (proposed.kind === 'decision' && values.reason) {
     if (!alternatives.length && item.source?.role !== 'assistant') return null;
-    if (alternatives.length === 1 && mentionsAny(values.reason, alternatives[0].label)) alternatives[0].reasonRejected = values.reason;
+    if (alternatives.length === 1 && rejectedFor(source, alternatives[0].label, values.reason)) alternatives[0].reasonRejected = values.reason;
     else mappings.splice(mappings.findIndex(mapping => mapping.name === 'reason'), 1);
     delete values.reason;
   }
@@ -227,6 +227,14 @@ function turnExcerpt(source, spans) {
 // Where the user's own words end: they are read alone, with their corrections.
 const TURN_SECTIONS = ['\n\n[tool calls, in order]\n', '\n\n[assistant during the turn]\n', '\n\n[assistant reported at the end of the turn]\n'];
 const askEnd = source => source.startsWith('[user asked]\n') ? Math.min(...TURN_SECTIONS.map(head => source.indexOf(head)).filter(at => at >= 0), source.length) : 0;
+// A reason is the rejected option's own when it names that option, or when the
+// source says it as the option's: "<option>, because <reason>" (2026-12-12 live
+// turn: "replacing only the comma with a dot, because ... still NaN" named no word of it).
+function rejectedFor(source, label, reason) {
+  if (mentionsAny(reason, label)) return true;
+  const why = reason.replace(/^because\s+/iu, '');
+  return [', because ', ' because '].some(link => source.includes(label + link + why));
+}
 function turnInterpretation(proposed, item, source, members) {
   if (proposed.kind !== 'attempt' && proposed.outcome !== undefined) return null;
   const asked = askEnd(source);
@@ -252,7 +260,7 @@ function turnInterpretation(proposed, item, source, members) {
   // A decision's reason is a field only as the reason one named alternative was
   // rejected; otherwise its words stay in the kept excerpt, not in a field.
   if (proposed.kind === 'decision' && values.reason) {
-    if (alternatives.length === 1 && mentionsAny(values.reason, alternatives[0].label)) alternatives[0].reasonRejected = values.reason;
+    if (alternatives.length === 1 && rejectedFor(source, alternatives[0].label, values.reason)) alternatives[0].reasonRejected = values.reason;
     delete values.reason;
   }
   const outcome = proposed.kind === 'attempt' ? proposed.outcome : undefined;
