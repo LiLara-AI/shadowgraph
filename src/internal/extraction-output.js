@@ -134,6 +134,9 @@ function literalDecision(proposed, item, source) {
 // not asked to class it: such a record carries no claim at all, only the
 // message, word for word. A selected field never holds a question.
 const asksQuestion = text => [...text].some(character => character === '؟' || character.normalize('NFKC') === '?');
+// A field asks nothing by a ? inside inline code: a regex, `a?.b`, a query string
+// (2026-12-15 live turn: a chosen sentence quoting a regex dropped the decision).
+const fieldAsks = text => asksQuestion(text.replace(/`[^`\n]*`/gu, ''));
 // A selection is a whole statement: within its sentence, what it leaves out
 // says nothing (markup, a list mark) or is a label ending in a colon that
 // negates nothing. A fragment could drop its own sentence's negation.
@@ -157,7 +160,7 @@ function contextualInterpretation(proposed, item, source) {
   const values = {}, alternatives = [], mappings = [];
   for (const given of proposed.fields) {
     const field = fieldOf(given, item), start = source.indexOf(field.text);
-    if (field.sourceRef !== item.id || !allowed.includes(field.name) || start < 0 || source.indexOf(field.text, start + 1) >= 0 || asksQuestion(field.text)) return null;
+    if (field.sourceRef !== item.id || !allowed.includes(field.name) || start < 0 || source.indexOf(field.text, start + 1) >= 0 || fieldAsks(field.text)) return null;
     // A memory's text is all the record says, so it must say what its sentence says.
     if (proposed.kind === 'memory' && !wholeStatement(source, start, start + field.text.length)) return null;
     // Coordinates come from the unique exact source match, not model arithmetic.
@@ -248,7 +251,7 @@ function turnInterpretation(proposed, item, source, members) {
     // a reason, a goal or a title may repeat words said elsewhere, and is placed at their first.
     const unique = source.indexOf(field.text, start + 1) < 0;
     if (field.sourceRef !== item.id || !allowed.includes(field.name) || field.text === '[withheld]' || !field.text.trim() || start < 0
-      || (['chosen', 'solution', 'result', 'text'].includes(field.name) && (!unique || start < asked)) || asksQuestion(field.text)) return null;
+      || (['chosen', 'solution', 'result', 'text'].includes(field.name) && (!unique || start < asked)) || fieldAsks(field.text)) return null;
     if (proposed.kind === 'memory' && !wholeStatement(source, start, start + field.text.length)) return null;
     mappings.push({ name: field.name, span: { start, end: start + field.text.length }, locationEvidence: unique ? 'unique_exact_source_match' : 'first_exact_source_match' });
     if (field.name === 'alternative') alternatives.push({ label: field.text });
