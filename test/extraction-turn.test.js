@@ -286,3 +286,20 @@ test('a reason said as the rejected option\'s own is kept even when it names no 
   // Words said elsewhere, not as the option's reason, are not linked to it.
   assert.equal(decide('Plain parsing returns NaN for both inputs.').alternatives[0].reasonRejected, undefined);
 });
+
+// 2026-12-15 live turn: the chosen sentence quoted a regex, `^P(nW)?(nD)?...$`, and the
+// whole decision was dropped as a question. A ? inside inline code asks nothing.
+test('a ? inside inline code is no question; a question outside code is still left out', () => {
+  const chosenRegex = 'I replaced the loose match with one regex that must match the whole string: `^P(\\d+D)?(T(\\d+H)?)?$`.';
+  const text = `[user asked]\nParse ISO durations.\n\n[assistant reported at the end of the turn]\n${chosenRegex} I rejected \`parseInt\` on the whole string. Should I also accept negative durations? Is \`a?.b\` safe here?`;
+  const item = { id: 'capture_q', observedAt: START, source: { role: 'assistant' } };
+  const turn = { memberRefs: [] };
+  const value = { records: [
+    { kind: 'decision', fields: fields(item.id, [['chosen', chosenRegex], ['alternative', 'I rejected `parseInt` on the whole string.']]) },
+    { kind: 'memory', fields: fields(item.id, [['text', 'Should I also accept negative durations?']]) },
+    { kind: 'memory', fields: fields(item.id, [['text', 'Is `a?.b` safe here?']]) }
+  ] };
+  const { records, unsupported } = prepareExtraction(item, text, value, { ...quoted, turn });
+  assert.deepEqual(records.map(record => [record.kind, record.values.chosen]), [['decision', chosenRegex]]);
+  assert.deepEqual(unsupported.map(entry => entry.text), ['Should I also accept negative durations?', 'Is `a?.b` safe here?']);
+});
