@@ -231,9 +231,10 @@ test('deactivating with nothing active writes nothing', async (t) => {
 
 test('the deadline holds while the work is still running: a delivery that needs longer gives nothing, on time', async (t) => {
   const { home, cwd } = await setup(t);
-  // One record of 30 MB: reading, ranking and redacting it takes seconds, all of it synchronous work.
+  // One record of 5 MB: reading, ranking and redacting it takes seconds, all of it synchronous work, about
+  // ten times the short run below (a 30 MB record took ~20 s and ran CI's Node 20 out of heap).
   const graph = createShadowGraph();
-  graph.addDecision({ project: 'app', title: 'queue broker huge', chosen: 'kafka', goal: 'word '.repeat(6_000_000) });
+  graph.addDecision({ project: 'app', title: 'queue broker huge', chosen: 'kafka', goal: 'word '.repeat(1_000_000) });
   privilegedBindProject(graph, { type: 'worktree', path: resolve(cwd), project: 'app', reason: 'test' });
   const large = join(home, 'stores', 'large.json');
   await createJsonFileStore(large).save(privilegedSnapshot(graph));
@@ -251,11 +252,12 @@ test('the deadline holds while the work is still running: a delivery that needs 
   }
   const whole = Date.now() - started;
   assert.equal(written.length, 1, 'the whole work ends in a line');
-  assert.ok(whole > 400, `${whole} ms`);
-  const short = await run(['deliver', '--hook'], { home, cwd, stdin: hook('SessionStart'), env: { SHADOWGRAPH_DELIVERY_DEADLINE_MS: '400' } });
+  const deadline = 200;
+  assert.ok(whole > deadline, `${whole} ms`);
+  const short = await run(['deliver', '--hook'], { home, cwd, stdin: hook('SessionStart'), env: { SHADOWGRAPH_DELIVERY_DEADLINE_MS: String(deadline) } });
   assert.deepEqual([short.code, short.stdout, short.stderr], [0, '', '']);
   // Stopped before the work could have finished, whatever the machine's speed.
-  assert.ok(short.ms < Math.min(whole, 400 + 1500), `${short.ms} ms against ${whole} ms for the whole work`);
+  assert.ok(short.ms < Math.min(whole, deadline + 1500), `${short.ms} ms against ${whole} ms for the whole work`);
   // A worker that fails outright -- here out of memory -- leaves the hook silent too, with nothing on stderr.
   const starved = await run(['deliver', '--hook'], { home, cwd, stdin: hook('SessionStart'), env: { NODE_OPTIONS: '--max-old-space-size=40' } });
   assert.deepEqual([starved.code, starved.stdout, starved.stderr], [0, '', '']);
