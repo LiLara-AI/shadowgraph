@@ -304,8 +304,11 @@ test('RT-11 reinstalling a kind beside the other changes nothing, and removing a
   const home = await scratchDirectory(t, 'shadowgraph-hooks-bounds-');
   const settings = join(home, 'host-hooks-fixture.json');
   await writeFile(settings, `${JSON.stringify({ hooks: {} }, null, 2)}\n`);
+  // Removing nothing still turns extraction off, so it is this test's home, never the owner's (2026-12-19: a
+  // direct `node --test` run, without the isolated-home preload, turned off the live install's extraction).
+  const env = { ...process.env, SHADOWGRAPH_HOME: home };
   assert.equal((await changeHookSettings(settings, 'install')).changed, true);
-  assert.equal((await changeHookSettings(settings, 'uninstall', { kind: 'capture' })).removed, 0, 'no capture handler to remove');
+  assert.equal((await changeHookSettings(settings, 'uninstall', { kind: 'capture', env })).removed, 0, 'no capture handler to remove');
   assert.equal((await changeHookSettings(settings, 'install', { kind: 'capture' })).changed, true);
   const both = await readFile(settings, 'utf8');
   assert.equal((await changeHookSettings(settings, 'install')).changed, false, 'delivery again: nothing changes');
