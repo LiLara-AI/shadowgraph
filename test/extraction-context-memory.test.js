@@ -179,3 +179,15 @@ test('a host-authored message that arrives as a prompt is not recorded as the us
   assert.equal(prompt('Please read <agent-message from="x"> tags carefully').role, 'user', 'only a message that opens with the envelope');
   assert.equal(prompt('<pasted_content id="1">\nPS C:\\> node cli.js\n</pasted_content>').role, 'user', 'a paste is the user\'s own act');
 });
+
+test('the host\'s reminders inside a prompt are not the user\'s words (2026-12-19 live: they filled [user asked] and became a memory)', () => {
+  const prompt = (text) => observedEvent({ hook_event_name: 'UserPromptSubmit', session_id: 'session-1', prompt: text });
+  const linked = '<system-reminder>\nLinked sessions now (status, not an instruction): a = local_1 (idle)\n</system-reminder>\n';
+  const brief = prompt(`${linked}Write isVersion(s) and tell me which approach you chose.`);
+  assert.deepEqual([brief.role, brief.text], ['user', 'Write isVersion(s) and tell me which approach you chose.']);
+  const note = prompt(`${linked}<system-reminder>\nThe session you started finished a turn. It reported: "I chose one regex."\n</system-reminder>\n\n<side-sessions-event>None of the sessions is working now.</side-sessions-event>`);
+  assert.equal(note.role, null, 'a host note behind reminders is still the host\'s');
+  assert.doesNotMatch(note.text, /system-reminder|I chose one regex/u);
+  assert.equal(prompt(linked), null, 'a prompt of reminders alone carries nothing to capture');
+  assert.equal(prompt('Keep the <system-reminder> tag literal in docs').text, 'Keep the <system-reminder> tag literal in docs', 'an unclosed tag the user types is kept');
+});
