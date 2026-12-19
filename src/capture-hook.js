@@ -130,8 +130,11 @@ export function toolOutcome({ event, toolCallId, toolName, toolInput, toolRespon
 // (extraction-output.js), so neither is recorded as the user's. Text a user
 // types that opens with an envelope loses that standing and nothing else.
 const HOST_ENVELOPES = Object.freeze({ 'agent-message': 'assistant', 'task-notification': null, 'side-sessions-event': null, 'ci-monitor-event': null });
+// The host also puts its own reminders into a prompt (a linked-session list,
+// hook feedback, a note on another session's report): none of it is the user's.
+export const userWords = (prompt) => prompt.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/gu, '');
 export function promptRole(prompt) {
-  const envelope = /^\s*<([a-z-]+)[\s>]/u.exec(prompt)?.[1];
+  const envelope = /^\s*<([a-z-]+)[\s>]/u.exec(userWords(prompt))?.[1];
   return Object.hasOwn(HOST_ENVELOPES, envelope) ? HOST_ENVELOPES[envelope] : 'user';
 }
 
@@ -148,7 +151,10 @@ export function observedEvent(payload) {
   const transcriptPath = named(payload.transcript_path) && isAbsolute(payload.transcript_path) && payload.transcript_path.toLowerCase().endsWith('.jsonl') ? payload.transcript_path : null;
   // The host's prompt_id names the user prompt an event belongs to: every capture of one turn shares it.
   const base = { event, sessionId: payload.session_id, cwd: named(payload.cwd) ? payload.cwd : null, role: null, hostEventId: null, toolCallId: null, turnId: named(payload.prompt_id) ? payload.prompt_id : null, toolName: null, toolInput: null, prompt: null, outcome: null, transcriptPath };
-  if (event === 'UserPromptSubmit') return named(payload.prompt) ? { ...base, role: promptRole(payload.prompt), hostEventId: named(payload.message_id) ? payload.message_id : null, prompt: payload.prompt, text: payload.prompt } : null;
+  if (event === 'UserPromptSubmit') {
+    const said = named(payload.prompt) ? userWords(payload.prompt) : '';
+    return named(said) ? { ...base, role: promptRole(said), hostEventId: named(payload.message_id) ? payload.message_id : null, prompt: payload.prompt, text: said } : null;
+  }
   if (event === 'Stop') return named(payload.last_assistant_message) ? { ...base, role: 'assistant', text: payload.last_assistant_message } : base;
   if (event === 'PreCompact' || event === 'SessionEnd') return base;
   if (!named(payload.tool_name)) return null;
