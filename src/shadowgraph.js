@@ -1605,10 +1605,15 @@ export function createShadowGraph(options = {}) {
   }
 
   // A retired capture was not deleted by anyone: its session, if it still has a
-  // record, only keeps the ordinals it gave.
+  // record, keeps the ordinals it gave. A transcript position from that long ago
+  // is dropped, so a resumed session reads from its transcript's end, as one
+  // whose record is gone does; a refusal to read stays.
   function keepCaptureOrdinal(item) {
     const { sessions, session, held } = captureSession(item.originId, item.source.sessionId, item.project);
-    if (session && session.occurrenceSeqHighWater !== held) extras.set(CAPTURE_SESSIONS, sessions.map((entry) => (entry === session ? { ...entry, occurrenceSeqHighWater: held } : entry)));
+    if (!session) return;
+    const next = { ...session, occurrenceSeqHighWater: held };
+    if (!session.cursor?.blocked && item.source.event === 'Stop') delete next.cursor;
+    extras.set(CAPTURE_SESSIONS, sessions.map((entry) => (entry === session ? next : entry)));
   }
 
   // What expiry leaves of a capture -- its record, its retry value and a copy in
@@ -1618,11 +1623,12 @@ export function createShadowGraph(options = {}) {
   // stays as a content-free skeleton, so the journal still rebuilds.
   // shortcut: the skeletons (under 1 KB a capture) are never dropped; add a journal
   // checkpoint when they near the ceiling, at roughly 15 000 captures.
-  function retireCaptures() {
-    // A withheld record's citation counts too, as at expiry.
+  function retireCaptures(withheld = new Set()) {
+    // A withheld record's citation counts too, as at expiry; a withheld capture is only the owner's to remove.
     if (deletion.has('held')) {
+      const held = new Set(withheldCaptures().map(byId));
       unhold();
-      try { return retireCaptures(); } finally { hold(); }
+      try { return retireCaptures(held); } finally { hold(); }
     }
     const at = now();
     const cited = new Set([...records.values(), ...facts.values()].flatMap((entity) => [entity.captureRef,
@@ -1630,7 +1636,7 @@ export function createShadowGraph(options = {}) {
     const remove = [...captures.values()].filter((item) => {
       const expiry = effectiveCaptureExpiry(item, retentionPolicy());
       return expiry !== null && Date.parse(expiry) + RAW_RETENTION_DAYS * 86_400_000 <= Date.parse(at) && ['extracted', 'blocked'].includes(item.state)
-        && !cited.has(item.id) && !cited.has(item.contentRef) && !item.producedRecordIds?.some((recordId) => records.has(recordId) || facts.has(recordId));
+        && !withheld.has(item.id) && !cited.has(item.id) && !cited.has(item.contentRef) && !item.producedRecordIds?.some((recordId) => records.has(recordId) || facts.has(recordId));
     }).map((item) => ({ id: item.id, mode: 'logical' }));
     if (remove.length) reapplyDeletion({ remove }, { journal: false, captureDeleted: true, retired: true });
     return { retired: remove.length };

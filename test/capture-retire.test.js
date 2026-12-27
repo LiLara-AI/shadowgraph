@@ -3,12 +3,13 @@
 // capture ceiling and nothing was captured any more (2026-12-27).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createStorage } from '../src/storage.js';
 import { createShadowGraph } from '../src/shadowgraph.js';
 import { privilegedExpireCapture, privilegedRebuild, privilegedRecordCapture, privilegedRetireCaptures, privilegedSnapshot, privilegedValidate } from '../src/internal/snapshot.js';
 import { claimCapture, commitCapture, retireCaptures } from '../src/internal/extraction-worker.js';
+import { ledgerPath } from '../src/internal/deletion-knowledge.js';
 import { getRuntimeCapabilities } from '../src/runtime-capabilities.js';
 import { scratchDirectory } from '../tools/scratch-directory.js';
 
@@ -55,3 +56,29 @@ for (const type of ['json', 'sqlite']) {
     assert.equal(privilegedRetireCaptures(graph).retired, 0);
   });
 }
+
+test('a withheld capture is left for the owner, and a session whose Stop is retired drops its old transcript position', async (t) => {
+  const root = await scratchDirectory(t), file = join(root, 'memory');
+  let at = '2026-10-01T00:00:00.000Z';
+  const options = { type: 'json', file, env: { SHADOWGRAPH_HOME: root }, now: () => at, project: 'p' };
+  const graph = createShadowGraph({ now: () => at });
+  const kept = record(graph, 'withheld', 's1');
+  const stop = (sessionId) => privilegedRecordCapture(graph, { project: 'p', originId: 'o', text: 'done', admission, source: { event: 'Stop', sessionId, role: 'assistant' } });
+  stop('s2'); stop('s3');
+  privilegedExpireCapture(graph);
+  at = '2026-10-08T00:00:00.000Z';
+  privilegedExpireCapture(graph);
+  const data = privilegedSnapshot(graph);
+  const cursor = { project: 'p', marker: 'old position' }, blocked = { reason: 'raw_expired', at };
+  data.captureSessions = data.captureSessions.map((entry) => (entry.sessionId === 's2' ? { ...entry, cursor } : entry.sessionId === 's3' ? { ...entry, cursor: { ...cursor, blocked } } : entry));
+  await writeFile(file, JSON.stringify(data));
+  const token = data.records.find((item) => item.id === kept.id).erasureToken;
+  await writeFile(ledgerPath(file), JSON.stringify({ version: 1, tombstones: [], quarantine: [{ token, at }], pending: [] }));
+  at = '2026-10-15T00:00:00.000Z';
+  assert.deepEqual(await retireCaptures(options), { retired: 2 });
+  const after = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(captureIds(after), [kept.id]);
+  const session = (id) => after.captureSessions.find((entry) => entry.sessionId === id);
+  assert.equal(session('s2').cursor, undefined);
+  assert.deepEqual(session('s3').cursor.blocked, blocked, 'a refusal to read stays');
+});

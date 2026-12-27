@@ -476,9 +476,11 @@ async function captureEvent({ capture, payload, event, deadline, record, registr
   const file = capture.store.file;
   if (await storeRepository(file)) return 'store_inside_repository';
   const workspace = await discoverWorkspace(cwd, { timeout: Math.max(1, Math.min(GIT_TIMEOUT_MS, deadline - now())) });
-  // A folder no binding file claims has no project, whatever the store says. The
-  // store's lock and import are kept for sessions it holds, whose loss is marked.
-  if (!hasWorktreeBindingFile(workspace) && !(await sessionHeld(file, capture.originId, event.sessionId))) return 'project_unresolved';
+  // A folder no binding file claims has no project, whatever the store says, and
+  // tool calls are nearly all of a burst. The store's lock and import are kept for
+  // sessions it holds, whose loss is marked, and for every other event, which also
+  // expires raw text wherever it comes from.
+  if (['PostToolUse', 'PostToolUseFailure'].includes(event.event) && !hasWorktreeBindingFile(workspace) && !(await sessionHeld(file, capture.originId, event.sessionId))) return 'project_unresolved';
   const markerFiles = [projectBindingFile(workspace, 'worktree'), ...(workspace.commonDir ? [projectBindingFile(workspace, 'shared_repository')] : [])];
   // Canonical as the registry lock's fence names it (PR-37d design §7.3).
   const registryCanonical = registry && await fencePath(registry);

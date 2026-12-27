@@ -544,18 +544,19 @@ test('a full spool is drained by the next hook, which then keeps its own event',
 
 // Every such event used to lock and import the whole store only to learn that
 // its folder has no project: one busy unbound project starved the bound ones.
-test('an event from a folder no binding file claims needs no store lock', { timeout: 60_000 }, async (t) => {
+test('a tool call from a folder no binding file claims needs no store lock', { timeout: 60_000 }, async (t) => {
   const s = await setup(t);
   const elsewhere = join(s.root, 'elsewhere');
   await mkdir(elsewhere);
   const release = await holdStore(s.file);
   t.after(release);
-  assert.equal(await capture(s, prompt('unbound', { session_id: 'session-unbound' }), { cwd: elsewhere, deadline: Date.now() + 5000 }), 'project_unresolved');
+  const call = (session_id) => JSON.stringify({ hook_event_name: 'PostToolUse', session_id, cwd: '/work', tool_name: 'Read', tool_use_id: `toolu-${session_id}`, tool_input: { file: 'a' }, tool_response: 'ok' });
+  assert.equal(await capture(s, call('session-unbound'), { cwd: elsewhere, deadline: Date.now() + 5000 }), 'project_unresolved');
   await release();
   assert.equal((await spoolStatus(s.spool)).pending, 0);
   // A session the store already holds is still judged under the lock, so its loss is marked.
   assert.equal(await capture(s, prompt('bound', { message_id: 'bound' })), 'written');
-  await capture(s, prompt('left its project', { message_id: 'left' }), { cwd: elsewhere });
+  await capture(s, call('session-1'), { cwd: elsewhere });
   const reasons = await Promise.all((await readdir(droppedDirectory(s.spool))).map(async (name) => JSON.parse(await readFile(join(droppedDirectory(s.spool), name), 'utf8')).reason));
   assert.deepEqual(reasons, ['project_unresolved']);
 });
