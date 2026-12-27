@@ -435,7 +435,7 @@ test('PR-37a byte identity: a load then a snapshot is the stored payload, and a 
   const state = await storeOf(t, 'json', privilegedSnapshot(canonical), VIEWS.item(f).ledger);
   const raw = await readFile(state.file, 'utf8');
   const graph = await graphOf(state);
-  assert.equal(`${JSON.stringify(privilegedSnapshot(graph), null, 2)}\n`, raw);
+  assert.equal(`${JSON.stringify(privilegedSnapshot(graph))}\n`, raw);
   graph.addDecision({ project: 'p', title: 'after', chosen: 'a' });
   const store = await createStorage({ file: state.file });
   await store.save(privilegedSnapshot(graph));

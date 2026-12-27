@@ -11,7 +11,7 @@ import { createShadowGraph } from './shadowgraph.js';
 import { accessContext, discoverWorkspace } from './internal/access-transport.js';
 import { canonicalPath, repositoryOf } from './internal/owner-files.js';
 import { activeExtraction, requestFile, workerFence, workerSettlement, recordWorkerSettlement } from './internal/extraction-state.js';
-import { runExtractionDrain } from './internal/extraction-worker.js';
+import { retireCaptures, runExtractionDrain } from './internal/extraction-worker.js';
 import { awaitWorkerStep } from './internal/extraction-policy.js';
 import { FROZEN_WORKER_BUDGETS } from './internal/extraction-budget.js';
 import { extractionBinding } from './internal/extraction-provenance.js';
@@ -79,6 +79,8 @@ export async function runActivatedExtraction({ env = process.env, project, origi
         }
         return { scopes };
       };
+      // Housekeeping never stops extraction: what one worker could not retire, the next does.
+      await retireCaptures({ type: activation.store.storage, file: activation.store.file, env, originId: capture.originId, guard, now, signal: controller.signal, lockTimeoutMs: 1000 }).catch(() => {});
       const executor = executorFactory({ executable: activation.executor.executable, env, expectedReceipt: activation.executor, supervision: { env, activationId: activation.activationId } });
       const running = new Set(); let result, began = false, uncertain = false, completed = 0, rounds = 0;
       try {

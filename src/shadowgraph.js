@@ -1604,6 +1604,44 @@ export function createShadowGraph(options = {}) {
     extras.set(CAPTURE_SESSIONS, session ? sessions.map((entry) => entry === session ? nextSession : entry) : [...sessions, nextSession]);
   }
 
+  // A retired capture was not deleted by anyone: its session, if it still has a
+  // record, keeps the ordinals it gave. A transcript position from that long ago
+  // is dropped, so a resumed session reads from its transcript's end, as one
+  // whose record is gone does; a refusal to read stays.
+  function keepCaptureOrdinal(item) {
+    const { sessions, session, held } = captureSession(item.originId, item.source.sessionId, item.project);
+    if (!session) return;
+    const next = { ...session, occurrenceSeqHighWater: held };
+    if (!session.cursor?.blocked && item.source.event === 'Stop') delete next.cursor;
+    extras.set(CAPTURE_SESSIONS, sessions.map((entry) => (entry === session ? next : entry)));
+  }
+
+  // What expiry leaves of a capture -- its record, its retry value and a copy in
+  // each of its journal entries, several KB -- goes too, one retention period
+  // after the raw text, unless a record cites the capture or came from it.
+  // Kept for good, it filled the store to its capture ceiling. Each journal entry
+  // stays as a content-free skeleton, so the journal still rebuilds.
+  // shortcut: the skeletons (under 1 KB a capture) are never dropped; add a journal
+  // checkpoint when they near the ceiling, at roughly 15 000 captures.
+  function retireCaptures(withheld = new Set()) {
+    // A withheld record's citation counts too, as at expiry; a withheld capture is only the owner's to remove.
+    if (deletion.has('held')) {
+      const held = new Set(withheldCaptures().map(byId));
+      unhold();
+      try { return retireCaptures(held); } finally { hold(); }
+    }
+    const at = now();
+    const cited = new Set([...records.values(), ...facts.values()].flatMap((entity) => [entity.captureRef,
+      ...(entity.claims ?? []).map((claim) => claim?.sourceRef), ...(entity.causalClaim?.evidence ?? []).map((evidence) => evidence?.sourceRef)]));
+    const remove = [...captures.values()].filter((item) => {
+      const expiry = effectiveCaptureExpiry(item, retentionPolicy());
+      return expiry !== null && Date.parse(expiry) + RAW_RETENTION_DAYS * 86_400_000 <= Date.parse(at) && ['extracted', 'blocked'].includes(item.state)
+        && !withheld.has(item.id) && !cited.has(item.id) && !cited.has(item.contentRef) && !item.producedRecordIds?.some((recordId) => records.has(recordId) || facts.has(recordId));
+    }).map((item) => ({ id: item.id, mode: 'logical' }));
+    if (remove.length) reapplyDeletion({ remove }, { journal: false, captureDeleted: true, retired: true });
+    return { retired: remove.length };
+  }
+
   function deleteCapture(input = {}, { recovery = false } = {}) {
     const item = captures.get(input.id);
     if (!item || (!recovery && !captureOwner(input).owns(item))) throw Object.assign(new Error('Capture item not found in this scope'), { code: 'capture_item_not_found' });
@@ -5212,12 +5250,12 @@ export function createShadowGraph(options = {}) {
   // never purges authority and never appends project.purged (rev6:397); with
   // `journal` it appends restore.reapplied, the logical entry first, with C4's
   // four counts only.
-  function reapplyDeletion(plan, { journal: reapplied = true, tokens = [], captureDeleted = false } = {}) {
+  function reapplyDeletion(plan, { journal: reapplied = true, tokens = [], captureDeleted = false, retired = false } = {}) {
     // A held W is put back and held again from what is left, as a purge
     // reaches it (`shadowgraph quarantine purge`, on a viewed graph).
     if (deletion.has('held')) {
       unhold();
-      try { return reapplyDeletion(plan, { journal: reapplied, tokens, captureDeleted }); } finally { hold(); }
+      try { return reapplyDeletion(plan, { journal: reapplied, tokens, captureDeleted, retired }); } finally { hold(); }
     }
     const entityOf = (entityId) => records.get(entityId) ?? captures.get(entityId) ?? facts.get(entityId);
     const modes = new Map();
@@ -5303,7 +5341,7 @@ export function createShadowGraph(options = {}) {
     assertJournalBaselinePlacement(nextJournal, { journalEpoch: nextEpoch, sourceSchemaVersion: SCHEMA_VERSION });
     assertHardPurgeGapLedgers(nextJournal, { journalEpoch: nextEpoch, sourceSchemaVersion: SCHEMA_VERSION });
 
-    for (const item of removedCaptures) preserveDeletedCaptureSession(item, now());
+    for (const item of removedCaptures) (retired ? keepCaptureOrdinal : preserveDeletedCaptureSession)(item, now());
     for (const entityId of removed) { records.delete(entityId); captures.delete(entityId); facts.delete(entityId); }
     for (const relationId of removedRelationIds) relations.delete(relationId);
     for (const [key, signal] of reviewSignals) if (removed.has(signal.decisionId)) reviewSignals.delete(key);
@@ -7437,6 +7475,7 @@ export function createShadowGraph(options = {}) {
     settleExtraction: transactional('settleExtraction', settleExtraction),
     extractionStatus: transactional('extractionStatus', extractionStatus),
     expireCapture: transactional('expireCapture', expireCapture, { mode: 'snapshot' }),
+    retireCaptures: transactional('retireCaptures', retireCaptures, { mode: 'snapshot' }),
     inspectCapture, requestReprocess: transactional('requestReprocess', requestReprocess), cancelCapture: transactional('cancelCapture', cancelCapture),
     deleteCapture: transactional('deleteCapture', deleteCapture, { mode: 'snapshot' }),
     completeCaptureDelete: transactional('completeCaptureDelete', (input) => deleteCapture(input, { recovery: true }), { mode: 'snapshot' }),

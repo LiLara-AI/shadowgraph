@@ -178,7 +178,7 @@ export function createJsonFileStore(filePath, options = {}) {
       // that holds raw text past its expiry (post-merge review R3-2).
       if (clear || hook) await removeLeftTemporaries(target);
       try {
-        await writeSyncedFile(temporaryPath, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode });
+        await writeSyncedFile(temporaryPath, JSON.stringify(payload) + '\n', { encoding: 'utf8', mode });
         options.saveFault?.('beforeCommit', context);
         options.signal?.throwIfAborted();
         await commitFile(temporaryPath, target, (from, to) => {
