@@ -13,7 +13,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { activationFile } from './delivery.js';
 import { createShadowGraph, SCHEMA_VERSION } from './shadowgraph.js';
 import { createStorage } from './storage.js';
-import { accessContext, discoverWorkspace, projectBindingFile } from './internal/access-transport.js';
+import { accessContext, discoverWorkspace, hasWorktreeBindingFile, projectBindingFile } from './internal/access-transport.js';
 import { captureArtefacts, classifyCaptureSource, soleProgram } from './internal/capture-source.js';
 import { outcomeFromExitStatus } from './internal/outcome.js';
 import { canonicalPath as fencePath, readLedger, registryFile } from './internal/deletion-knowledge.js';
@@ -283,7 +283,14 @@ export async function runCapture({ capture, input, deadline, record = null, regi
   for (const name of SPOOLED_MATERIAL) if (Object.hasOwn(safe, name)) safe[name] = redactValue(redactToolStructure(safe[name]));
   const safeInput = JSON.stringify(safe);
   const destination = { store: capture.store.file, originId: capture.originId };
-  const kept = captureWithheld(safeInput) ? { kept: false, reason: 'material_withheld' } : await spoolEvent({ spool, input: safeInput, cwd, transcript: transcriptSize, boundBy, destination, now });
+  const keep = () => spoolEvent({ spool, input: safeInput, cwd, transcript: transcriptSize, boundBy, destination, now });
+  let kept = captureWithheld(safeInput) ? { kept: false, reason: 'material_withheld' } : await keep();
+  if (kept.reason === 'spool_full') {
+    // Only a drain empties the spool, and the direct path below never drains:
+    // without this one, a spool a burst filled would stay full for good.
+    await drainSpool({ ...common, spool, own: { key: null, at: -Infinity }, destination, report });
+    kept = await keep();
+  }
   if (!kept.kept) {
     // No durable copy: the direct path as before, and a loss it cannot avoid
     // is recorded, never silent.
@@ -454,6 +461,13 @@ async function drainSpool({ spool, own, destination, deadline, now, report, ...c
   return result;
 }
 
+// Whether the store holds the session, read without its lock (a save renames a
+// whole file into place). Anything unreadable counts as held.
+async function sessionHeld(file, originId, sessionId) {
+  try { return (JSON.parse(await readFile(file, 'utf8')).captureSessions ?? []).some((entry) => entry?.originId === originId && entry?.sessionId === sessionId); }
+  catch { return true; }
+}
+
 // One event into the store: what a capture was before the spool.
 async function captureEvent({ capture, payload, event, deadline, record, registry, home, cwd, post, now, env, boundBy = null, transcriptSize = null }) {
   const extraction = boundBy ? await activeExtraction(env) : null;
@@ -462,6 +476,9 @@ async function captureEvent({ capture, payload, event, deadline, record, registr
   const file = capture.store.file;
   if (await storeRepository(file)) return 'store_inside_repository';
   const workspace = await discoverWorkspace(cwd, { timeout: Math.max(1, Math.min(GIT_TIMEOUT_MS, deadline - now())) });
+  // A folder no binding file claims has no project, whatever the store says. The
+  // store's lock and import are kept for sessions it holds, whose loss is marked.
+  if (!hasWorktreeBindingFile(workspace) && !(await sessionHeld(file, capture.originId, event.sessionId))) return 'project_unresolved';
   const markerFiles = [projectBindingFile(workspace, 'worktree'), ...(workspace.commonDir ? [projectBindingFile(workspace, 'shared_repository')] : [])];
   // Canonical as the registry lock's fence names it (PR-37d design §7.3).
   const registryCanonical = registry && await fencePath(registry);

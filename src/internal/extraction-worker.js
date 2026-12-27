@@ -10,7 +10,7 @@ import { repositoryOf } from './owner-files.js';
 import { attachDeletionView, readLedger, storeIo } from './deletion-knowledge.js';
 import { claimAuthorityInvalid, effectiveGeneration } from './capture-generation.js';
 import { captureRawExpired } from './capture-retention.js';
-import { privilegedClaimCapture, privilegedCompleteExtraction, privilegedExtractionStatus, privilegedLiveSnapshot, privilegedSetAsideCaptures, privilegedSettleExtraction, privilegedSnapshot } from './snapshot.js';
+import { privilegedClaimCapture, privilegedCompleteExtraction, privilegedExtractionStatus, privilegedLiveSnapshot, privilegedRetireCaptures, privilegedSetAsideCaptures, privilegedSettleExtraction, privilegedSnapshot } from './snapshot.js';
 import { extractionSchema, OUTPUT_SCHEMA_VERSION, PROMPT_VERSION, TURN_EXTRACTION_SCHEMA, extractionPrompt, extractionText, prepareExtraction, quotedRecipe, turnPrompt } from './extraction-output.js';
 import { FROZEN_WORKER_BUDGETS, withWorkerBudget } from './extraction-budget.js';
 import { invokeWithRetry, awaitWorkerStep } from './extraction-policy.js';
@@ -213,6 +213,15 @@ export async function setAsideToolCalls(options) {
     const settled = batch.length ? privilegedSetAsideCaptures(graph, batch) : 0;
     if (settled) await commit(privilegedSnapshot(graph));
     return { settled, more: batch.length >= SET_ASIDE_BATCH };
+  });
+}
+
+// Removes the captures whose retention is long over, of every project (retireCaptures, shadowgraph.js).
+export async function retireCaptures(options) {
+  return fenced(options, async ({ graph, commit }) => {
+    const result = privilegedRetireCaptures(graph);
+    if (result.retired) await commit(privilegedSnapshot(graph));
+    return result;
   });
 }
 

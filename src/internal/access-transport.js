@@ -100,13 +100,20 @@ export function accessContext(graph, args, surface, workspace, { confirmedByStor
 // outside every bound one still resolves to none. A git directory's insides
 // are no work tree, and resolve to none as before.
 function storeConfirmedBinding(graph, workspace) {
+  return nearestWorktreeBinding(workspace, (root, found) => privileged.privilegedResolveProjectBinding(graph, { worktreeRoot: root, commonDir: null })?.project === found.project);
+}
+
+function nearestWorktreeBinding(workspace, accepts) {
   if (workspace.outsideWorkTree || workspace.worktreeRoot.split(/[\\/]/u).some((part) => /^\.git$/iu.test(part))) return null;
   for (let root = workspace.worktreeRoot; ; root = dirname(root)) {
     const found = resolveFileBinding({ worktreeRoot: root }, ['worktree']);
-    if (found && privileged.privilegedResolveProjectBinding(graph, { worktreeRoot: root, commonDir: null })?.project === found.project) return found;
+    if (found && accepts(root, found)) return found;
     if (dirname(root) === root) return null;
   }
 }
+
+// Whether any binding file claims the workspace. Without one no store can confirm a binding for it.
+export const hasWorktreeBindingFile = (workspace) => nearestWorktreeBinding(workspace, () => true) !== null;
 
 // The save's existing destination fence and expected revision are the commit
 // boundary. A conflict requires a fresh lookup and complete re-evaluation; no

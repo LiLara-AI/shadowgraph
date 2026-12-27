@@ -525,3 +525,37 @@ test('an entry received before a later deletion is dropped, not replayed', { tim
   const reasons = await Promise.all((await readdir(droppedDirectory(s.spool))).map(async (name) => JSON.parse(await readFile(join(droppedDirectory(s.spool), name), 'utf8')).reason));
   assert.ok(reasons.includes('deletion_after_receipt'), JSON.stringify({ reasons, outcome }));
 });
+
+// 2026-12-24: a burst filled the spool, and from then on every hook took the
+// direct path, which never drains, so the 512 waiting events stayed for good.
+test('a full spool is drained by the next hook, which then keeps its own event', { timeout: 60_000 }, async (t) => {
+  const s = await setup(t);
+  const destination = { store: s.file, originId: s.capture.originId };
+  await spoolEvent({ spool: s.spool, input: prompt('waited', { message_id: 'waited' }), cwd: s.cwd, destination });
+  const at = Date.now();
+  // The rest name another origin: the drain drops each one with a marker, without a store write.
+  await Promise.all(Array.from({ length: SPOOL_LIMITS.maxEntries - 1 }, (_, i) => writeFile(join(s.spool, `${String(at + i + 1).padStart(15, '0')}-${i.toString(16).padStart(32, '0')}-0.json`),
+    JSON.stringify({ version: 1, receivedAt: new Date(at).toISOString(), cwd: s.cwd, input: prompt(`filler ${i}`), transcriptSize: null, boundBy: null, destination: { ...destination, originId: 'origin-other' } }))));
+  assert.equal((await spoolStatus(s.spool)).pending, SPOOL_LIMITS.maxEntries);
+  assert.equal(await capture(s, prompt('after the burst', { message_id: 'own' }), { deadline: Date.now() + 40_000 }), 'written');
+  assert.deepEqual((await captures(s)).map((item) => item.source.hostEventId), ['waited', 'own']);
+  assert.equal((await spoolStatus(s.spool)).pending, 0);
+});
+
+// Every such event used to lock and import the whole store only to learn that
+// its folder has no project: one busy unbound project starved the bound ones.
+test('an event from a folder no binding file claims needs no store lock', { timeout: 60_000 }, async (t) => {
+  const s = await setup(t);
+  const elsewhere = join(s.root, 'elsewhere');
+  await mkdir(elsewhere);
+  const release = await holdStore(s.file);
+  t.after(release);
+  assert.equal(await capture(s, prompt('unbound', { session_id: 'session-unbound' }), { cwd: elsewhere, deadline: Date.now() + 5000 }), 'project_unresolved');
+  await release();
+  assert.equal((await spoolStatus(s.spool)).pending, 0);
+  // A session the store already holds is still judged under the lock, so its loss is marked.
+  assert.equal(await capture(s, prompt('bound', { message_id: 'bound' })), 'written');
+  await capture(s, prompt('left its project', { message_id: 'left' }), { cwd: elsewhere });
+  const reasons = await Promise.all((await readdir(droppedDirectory(s.spool))).map(async (name) => JSON.parse(await readFile(join(droppedDirectory(s.spool), name), 'utf8')).reason));
+  assert.deepEqual(reasons, ['project_unresolved']);
+});
