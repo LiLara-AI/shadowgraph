@@ -5277,7 +5277,8 @@ export function createShadowGraph(options = {}) {
     const removedCaptures = [...removed].map((entityId) => captures.get(entityId)).filter(Boolean);
     const removedCaptureIds = new Set(removedCaptures.map(byId));
     const contentRefs = new Set(removedCaptures.map((item) => item.contentRef).filter(Boolean));
-    const sourceReferences = removedSourceReferences(removed, contentRefs);
+    // A retired capture was not deleted by anyone: what was learned from its turn keeps its excerpt.
+    const sourceReferences = retired ? new Set() : removedSourceReferences(removed, contentRefs);
     const priorOf = replayedEntities();
     const assigning = (plan.quarantine ?? []).map((entry) => ({ ...entry, entity: entityOf(entry.id) }))
       .filter(({ entity }) => entity !== undefined && entity.erasureToken === undefined);

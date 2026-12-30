@@ -103,6 +103,16 @@ test('Codex drains only fresh matching provenance; legacy, foreign accounts and 
   assert.equal(accepted.receipts.at(-1).model, 'gpt-6.1-sol');
 });
 
+test('a reason linked to no option does not make a decision a second record of the same choice', async () => {
+  const { QUOTED_RECIPE } = await import('../src/internal/extraction-contract.js');
+  const item = { id: 'capture-1', source: { role: 'assistant' } };
+  const choice = 'I kept the walking matcher.', why = 'It was far faster on long names.';
+  const decision = { kind: 'decision', fields: [['chosen', choice], ['reason', why]].map(([name, text]) => ({ name, text, sourceRef: item.id })) };
+  const kinds = records => prepareExtraction(item, `Done. ${choice} ${why}`, { records }, { provider: 'claude', recipe: QUOTED_RECIPE }).records.map(record => record.kind);
+  assert.deepEqual(kinds([{ kind: 'memory', fields: [{ name: 'text', text: choice, sourceRef: item.id }] }, decision]), ['decision']);
+  assert.deepEqual(kinds([{ kind: 'decision', fields: decision.fields.slice(0, 1) }, decision]), ['decision']);
+});
+
 test('a contextual decision whose reason does not name its alternative keeps the choice and the alternative, not the link', async () => {
   const { QUOTED_RECIPE } = await import('../src/internal/extraction-contract.js');
   // The fifth live run's session summary, and the fields the extractor proposed for it.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createStorage } from '../src/storage.js';
 import { createShadowGraph } from '../src/shadowgraph.js';
-import { privilegedLiveSnapshot, privilegedRecordCapture, privilegedRequestReprocess, privilegedSnapshot } from '../src/internal/snapshot.js';
+import { privilegedExpireCapture, privilegedLiveSnapshot, privilegedRebuild, privilegedRecordCapture, privilegedRequestReprocess, privilegedRetireCaptures, privilegedSnapshot, privilegedValidate } from '../src/internal/snapshot.js';
 import { claimCapture, commitCapture, extractionRequest, setAsideToolCalls } from '../src/internal/extraction-worker.js';
 import { prepareExtraction, TURN_EXTRACTION_SCHEMA } from '../src/internal/extraction-output.js';
 import { coveringStop, turnBytes, turnMembers, turnText, TURN_TEXT_MAX } from '../src/internal/extraction-session.js';
@@ -248,6 +248,25 @@ test('a Stop with no text holds nothing and does not take its session\'s place i
     source: { event: 'Transcript', sessionId: 'session-1', role: 'assistant' } });
   const store = await createStorage(options); await store.save(privilegedSnapshot(graph)); store.close();
   assert.equal((await claimCapture(options)).id, prompt.id);
+});
+
+// 2026-12-30: the first live retirement took the excerpt from 11 learned records, because the
+// prompt and tool calls of their turns were old enough to go. Nobody had deleted anything.
+test('retiring a turn\'s old captures leaves the record learned from it whole', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  const learned = data => data.records.find(record => record.kind === 'decision');
+  const before = learned(await f.read());
+  f.clock('2027-03-01T10:00:00.000Z');
+  const retired = await f.change(graph => { privilegedExpireCapture(graph); return privilegedRetireCaptures(graph).retired; });
+  assert.ok(retired > 0);
+  const data = await f.read();
+  assert.ok(before.interpretation.turn.memberRefs.some(ref => !data.records.some(record => record.id === ref)), 'a member of the turn is gone');
+  assert.deepEqual(learned(data), before);
+  const graph = createShadowGraph(); graph.importData(data);
+  assert.equal(privilegedValidate(graph).valid, true);
+  assert.equal(privilegedRebuild(graph).rebuildable, true);
+  assert.deepEqual(learned(privilegedSnapshot(graph)).interpretation, before.interpretation);
 });
 
 test('deleting a turn member marks the record\'s source unavailable and drops the excerpt line', async t => {

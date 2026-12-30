@@ -186,7 +186,9 @@ function contextualInterpretation(proposed, item, source) {
   // of it, and an assistant's report keeps its choice and stated reason.
   if (proposed.kind === 'decision' && values.reason && !alternatives.length && item.source?.role !== 'assistant') return null;
   const stated = placeReason(proposed, source, values, alternatives);
-  return { kind: proposed.kind, values, alternatives, claims: checked.class === 'quoted' ? [withEvidence(checked, source)] : [], reason: null, places: [...new Set(mappings.map(mapping => placeOf(item, mapping)))],
+  // A reason linked to no option does not tell one record of a choice from another.
+  const placed = mappings.filter(({ name }) => proposed.kind !== 'decision' || name !== 'reason' || alternatives[0]?.reasonRejected);
+  return { kind: proposed.kind, values, alternatives, claims: checked.class === 'quoted' ? [withEvidence(checked, source)] : [], reason: null, places: [...new Set(placed.map(mapping => placeOf(item, mapping)))],
     interpretation: { status: 'model_proposed', fieldMapping: mappings, ...stated, sourceRef: item.id, sourceText: source,
       limitation: `${checked.class === 'quoted' ? 'The full source quotation is checked.' : 'The full source is kept word for word and carries no checked claim: it holds a question mark, which the claim verifier does not class as a statement.'} ${proposed.kind === 'memory' ? 'Which statement was selected is a model interpretation' : 'Field roles and relationships are model interpretations'}, not independently verified facts; read all source context before acting.` } };
 }
