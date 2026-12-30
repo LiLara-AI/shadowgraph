@@ -341,6 +341,8 @@ record }`, not of the record alone (plan revision 6, VAR-09).
   (`status.supersededBy`) and by the digest, which any change to the record changes.
 - Conditions are rendered as recorded history, never as instructions: "recorded reopen condition for …",
   "recorded reuse condition: …", "recorded assumption …", "rejected …, recorded reason …".
+- An extracted decision whose reason is linked to no rejected option renders it after the options, as
+  "stated reason … (model-proposed, not verified)".
 - The expansion handle is `{ operation: 'shadowgraph_expand', recordId, digest, asOf, derivationVersion,
   scope: { project, grantId }, derivedAt }` (VAR-09). It carries no token.
 
