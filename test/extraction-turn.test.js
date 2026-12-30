@@ -278,6 +278,62 @@ test('deleting a turn member marks the record\'s source unavailable and drops th
   assert.ok(!parts.some(part => part.name === 'sourceContext'));
 });
 
+// 2026-12-30 live turn: asked about an earlier choice, a session quoted the decision delivered to it,
+// and the quote was stored as a second decision with nothing linking it to the first.
+test('a turn that repeats a stored decision word for word is marked as derived from it; its own decisions and the user\'s words are not', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  const original = (await f.read()).records.find(record => record.kind === 'decision');
+  const fresh = 'For quoted fields I chose a small parser over a new dependency.';
+  const later = async (session, at, prompt, stop, ids = {}) => {
+    f.clock(at);
+    const record = (event, role, text) => f.change(graph => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text, admission,
+      source: { event, sessionId: session, role }, observation: { host: 'claude-code', hostVersion: null, toolName: null, cwd: null, outcome: null } }));
+    ids.prompt = (await record('UserPromptSubmit', 'user', prompt)).id;
+    ids.stop = (await record('Stop', 'assistant', stop)).id;
+    const commit = async (id, list) => {
+      let claim;
+      do {
+        claim = await claimCapture(f.options);
+        assert.equal(claim.status, 'claimed');
+        const records = claim.id === id ? list.map(text => ({ kind: 'decision', fields: fields(id, [['title', text], ['chosen', text]]) })) : [];
+        assert.equal((await commitCapture(f.options, claim, { status: 'success', value: { records }, receipt: { invocationStarted: true, model: claim.model } })).status, 'committed');
+      } while (claim.id !== id);
+      return (await f.read()).records.filter(record => record.kind === 'decision' && record.captureRef === id);
+    };
+    return { ids, commit };
+  };
+
+  const answer = `A record of this was delivered.\n\n- **Chosen:** the record says: "${chosen}".\n- **New:** ${fresh}`;
+  const asked = await later('session-2', '2026-12-11T11:00:00.000Z', 'What did we choose for empty fields?', answer);
+  const [echo, own] = await asked.commit(asked.ids.stop, [chosen, fresh]);
+  assert.deepEqual([echo.chosen, own.chosen], [chosen, fresh]);
+  assert.deepEqual(echo.memoryDependencies, [original.id]);
+  assert.equal(echo.evidenceIndependence, 'derived_from_delivered_memory');
+  assert.match(t1Line(echo).line, /Derived from delivered memory; not independent corroboration/);
+  assert.equal(own.memoryDependencies, undefined, 'a new decision in the same turn stands on its own');
+  assert.equal(own.evidenceIndependence, undefined);
+
+  // A second repeat names the original, not the first repeat; the user saying it is the user's own decision.
+  const again = await later('session-3', '2026-12-11T12:00:00.000Z', `${chosen}.`, `Noted. ${answer}`);
+  const [said] = await again.commit(again.ids.prompt, [`${chosen}.`]);
+  assert.equal(said.memoryDependencies, undefined);
+  const repeat = await later('session-4', '2026-12-11T13:00:00.000Z', 'And for empty fields?', answer);
+  assert.deepEqual((await repeat.commit(repeat.ids.stop, [chosen]))[0].memoryDependencies, [original.id]);
+
+  // Once the original is replaced, choosing it again is a new decision, and a repeat of the replaced one is no longer read.
+  await f.change(graph => {
+    const replacement = graph.addDecision({ project: 'fixture', title: 'Import', chosen: 'Rebuild the empty fields.' });
+    graph.supersedeDecision({ project: 'fixture', decisionId: original.id, replacementId: replacement.id });
+  });
+  const back = await later('session-5', '2026-12-11T14:00:00.000Z', 'Go back to the first fix.', `Done. ${chosen}.`);
+  const [returned] = await back.commit(back.ids.stop, [chosen]);
+  assert.equal(returned.memoryDependencies, undefined);
+  const graph = createShadowGraph(); graph.importData(await f.read());
+  const current = graph.context({ project: 'fixture' }).activeDecisions.map(record => record.id);
+  assert.ok(current.includes(returned.id) && current.includes(own.id) && !current.includes(echo.id));
+});
+
 test('Codex mid-turn text never waits for a Stop: the Codex wrapper records none', async t => {
   const root = await scratchDirectory(t);
   const binding = { provider: 'codex', accountFingerprint: 'a'.repeat(64), setupId: '00000000-0000-4000-8000-000000000001' };

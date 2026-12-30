@@ -2282,6 +2282,21 @@ export function createShadowGraph(options = {}) {
       payload: clone(previous), provenance: writeProvenance(replacement) });
   }
 
+  // The current record an assistant's decision or memory repeats word for word,
+  // or undefined. Delivery writes nothing, so on Claude Code nothing says which
+  // records a session was shown; that a turn received some proves no repeat
+  // either. The record's own statement, held before the turn's report, does.
+  // shortcut: a paraphrase is not recognised; that needs the turn reader's judgement.
+  const statementOf = value => value.chosen ?? value.text;
+  function repeatedRecord(item, proposed) {
+    const said = statementOf(proposed.values), { owns } = captureOwner(item);
+    if (item.source.role !== 'assistant' || typeof said !== 'string') return undefined;
+    const key = matchKey(said);
+    return [...records.values()].find(record => owns(record) && record.captureRef !== item.id && !record.memoryDependencies?.length
+      && !['superseded', 'invalidated', 'archived', 'abandoned', 'stale'].includes(record.status)
+      && compareInstants(record.createdAt, item.observedAt) < 0 && typeof statementOf(record) === 'string' && matchKey(statementOf(record)) === key);
+  }
+
   // Only the fenced worker calls this with locally verified fields. Canonical
   // IDs and confidence/trust stay owned by the existing builders. Decoration
   // reaches each new journal/idempotency copy before this transaction commits.
@@ -2319,6 +2334,9 @@ export function createShadowGraph(options = {}) {
         producedRecordIds.push(identical.record.id);
         continue;
       }
+      // Codex's wrapper names what it delivered with each capture; Claude Code's hooks cannot.
+      const repeated = input.receipt.provider === 'codex' ? undefined : repeatedRecord(item, proposed);
+      const memoryDependencies = item.observation?.memoryDependencies ?? (repeated ? [repeated.id] : []);
       const sourceClass = item.source.role === 'tool' ? 'tool_observed' : 'agent_claimed';
       const args = { ...proposed.values, project: item.project, originId: item.originId, sourceClass,
         observedAt: item.observedAt, sessionId: item.source.sessionId,
@@ -2333,8 +2351,8 @@ export function createShadowGraph(options = {}) {
         record = remember({ ...args, memoryType: 'episode', key }).memory;
       }
       const fields = { captureRef: item.id, claims: proposed.claims, verificationStatus: 'unverified' };
-      if (item.observation?.memoryDependencies?.length) {
-        fields.memoryDependencies = clone(item.observation.memoryDependencies);
+      if (memoryDependencies.length) {
+        fields.memoryDependencies = clone(memoryDependencies);
         fields.evidenceIndependence = 'derived_from_delivered_memory';
       }
       if (proposed.interpretation) fields.interpretation = clone(proposed.interpretation);
