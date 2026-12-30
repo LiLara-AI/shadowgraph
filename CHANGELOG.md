@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A decision keeps the reason it was made when the reason names no rejected option ("I rejected it for speed"). It is delivered with the decision as its `stated reason`, labelled `model-proposed, not verified`. Before, only a reason that could be linked to the wording of one rejected option was kept, and any other was dropped from the record. Decisions already stored are not changed.
 - Capture no longer stops for good after a few thousand items. What was left of a capture after its raw text expired (its record, its retry value and a copy in each journal entry) stayed in the store until the 16 MiB capture ceiling refused everything new. The extraction worker now removes it one retention period after expiry, unless a record cites the capture or came from it. Its journal entries stay as content-free skeletons, so the journal still rebuilds. The JSON store is also written without indentation, about a quarter smaller.
 - A full capture spool is drained by the next hook. Before, a hook that found it full wrote directly and never drained, so 512 waiting events blocked the spool for good.
 - A tool call from a folder with no project binding no longer locks and imports the whole store to find that out, so a busy unbound project does not hold up the bound ones.

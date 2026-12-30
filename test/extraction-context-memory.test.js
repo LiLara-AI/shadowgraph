@@ -120,7 +120,7 @@ test('a receipt from the earlier quoted prompt version is read as the quoted rec
   assert.deepEqual(privilegedInspectCapture(graph, { project: 'fixture' }).items[0].reprocessReasons, ['promptVersion']);
 });
 
-test('a report\'s decision with a stated reason and no rejected alternative keeps the choice; the reason stays in the message', () => {
+test('a report\'s decision with a stated reason and no rejected alternative keeps the choice; a reason the choice already says is not repeated', () => {
   const chosen = 'The budgets are fixed in the build, and the owner ruled against changing them, so I changed nothing.';
   const reason = 'the owner ruled against changing them';
   const source = `The queue is behind. ${chosen} The next run starts when the turn ends.`;
@@ -129,7 +129,7 @@ test('a report\'s decision with a stated reason and no rejected alternative keep
   assert.equal(record.kind, 'decision');
   assert.equal(record.values.chosen, chosen);
   assert.equal(Object.hasOwn(record.values, 'reason'), false);
-  assert.ok(record.interpretation.fieldMapping.every(mapping => mapping.name !== 'reason'));
+  assert.equal(Object.hasOwn(record.interpretation, 'statedReason'), false);
   assert.ok(record.interpretation.sourceText.includes(reason));
   // A user's message is still kept whole, as a memory.
   const user = { ...item, source: { role: 'user' } };

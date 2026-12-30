@@ -22,7 +22,7 @@ function entityWithoutCopies(value, ids) {
   if (Array.isArray(value.claims)) put('claims', mapChanged(value.claims, item => claim(item)));
   if (value.interpretation?.status === 'model_proposed' && (ids.has(value.interpretation.sourceRef) || (value.interpretation.turn?.memberRefs ?? []).some(ref => ids.has(ref)))) {
     const interpretation = { ...value.interpretation, sourceAvailability: 'unavailable' };
-    delete interpretation.sourceText;
+    delete interpretation.sourceText; delete interpretation.statedReason;
     put('interpretation', interpretation);
   }
   if (value.correction?.status === 'model_proposed' && ids.has(value.correction.sourceRef)) {

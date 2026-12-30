@@ -181,18 +181,13 @@ function contextualInterpretation(proposed, item, source) {
   if ((proposed.kind === 'decision' ? ['chosen'] : proposed.kind === 'attempt' ? ['solution', 'result'] : ['text']).some(name => !values[name])) return null;
   // A reason is linked only to the one alternative it names. With alternatives
   // but no such link, the link is not made, as on the field-by-field path, and
-  // the choice and alternatives stay: the reason's words remain in the quoted
-  // source, never in a field. A reason with no alternative has no field
-  // either: a user's message then goes to the verbatim path, which keeps all
-  // of it, and an assistant's report keeps its choice the same way.
-  if (proposed.kind === 'decision' && values.reason) {
-    if (!alternatives.length && item.source?.role !== 'assistant') return null;
-    if (alternatives.length === 1 && rejectedFor(source, alternatives[0].label, values.reason)) alternatives[0].reasonRejected = values.reason;
-    else mappings.splice(mappings.findIndex(mapping => mapping.name === 'reason'), 1);
-    delete values.reason;
-  }
+  // the choice and alternatives stay with the reason the message states. With
+  // no alternative, a user's message goes to the verbatim path, which keeps all
+  // of it, and an assistant's report keeps its choice and stated reason.
+  if (proposed.kind === 'decision' && values.reason && !alternatives.length && item.source?.role !== 'assistant') return null;
+  const stated = placeReason(proposed, source, values, alternatives);
   return { kind: proposed.kind, values, alternatives, claims: checked.class === 'quoted' ? [withEvidence(checked, source)] : [], reason: null, places: [...new Set(mappings.map(mapping => placeOf(item, mapping)))],
-    interpretation: { status: 'model_proposed', fieldMapping: mappings, sourceRef: item.id, sourceText: source,
+    interpretation: { status: 'model_proposed', fieldMapping: mappings, ...stated, sourceRef: item.id, sourceText: source,
       limitation: `${checked.class === 'quoted' ? 'The full source quotation is checked.' : 'The full source is kept word for word and carries no checked claim: it holds a question mark, which the claim verifier does not class as a statement.'} ${proposed.kind === 'memory' ? 'Which statement was selected is a model interpretation' : 'Field roles and relationships are model interpretations'}, not independently verified facts; read all source context before acting.` } };
 }
 
@@ -240,6 +235,17 @@ function rejectedFor(source, label, reason) {
   const why = reason.replace(/^because\s+/iu, '');
   return [', because ', ' because '].some(link => source.includes(label + link + why));
 }
+// A decision's reason is its one rejected option's when it can be linked to it;
+// otherwise it is kept as the reason the source states, linked to nothing,
+// unless the chosen words already say it.
+function placeReason(proposed, source, values, alternatives) {
+  if (proposed.kind !== 'decision' || !values.reason) return {};
+  const { reason } = values;
+  delete values.reason;
+  if (alternatives.length !== 1 || !rejectedFor(source, alternatives[0].label, reason)) return values.chosen.includes(reason) ? {} : { statedReason: reason };
+  alternatives[0].reasonRejected = reason;
+  return {};
+}
 function turnInterpretation(proposed, item, source, members) {
   if (proposed.kind !== 'attempt' && proposed.outcome !== undefined) return null;
   const asked = askEnd(source);
@@ -262,16 +268,11 @@ function turnInterpretation(proposed, item, source, members) {
     mappings.push({ name: 'title', span: { ...mappings.find(mapping => mapping.name === 'chosen').span }, derivedFrom: 'chosen' });
   }
   if ((proposed.kind === 'decision' ? ['chosen'] : proposed.kind === 'attempt' ? ['solution', 'result'] : ['text']).some(name => !values[name])) return null;
-  // A decision's reason is a field only as the reason one named alternative was
-  // rejected; otherwise its words stay in the kept excerpt, not in a field.
-  if (proposed.kind === 'decision' && values.reason) {
-    if (alternatives.length === 1 && rejectedFor(source, alternatives[0].label, values.reason)) alternatives[0].reasonRejected = values.reason;
-    delete values.reason;
-  }
+  const stated = placeReason(proposed, source, values, alternatives);
   const outcome = proposed.kind === 'attempt' ? proposed.outcome : undefined;
   return { kind: proposed.kind, values, alternatives, claims: [], reason: null, places: [...new Set(mappings.map(mapping => placeOf(item, mapping)))],
     ...(outcome ? { reportedOutcome: outcome } : {}),
-    interpretation: { status: 'model_proposed', fieldMapping: mappings, sourceRef: item.id, sourceText: turnExcerpt(source, mappings.map(mapping => mapping.span)), sourceExcerpt: true,
+    interpretation: { status: 'model_proposed', fieldMapping: mappings, ...stated, sourceRef: item.id, sourceText: turnExcerpt(source, mappings.map(mapping => mapping.span)), sourceExcerpt: true,
       turn: { memberRefs: members, sourceHash: createHash('sha256').update(source).digest('hex'), sourceLength: source.length },
       limitation: `Quoted from one recorded turn: each field is an exact quote found once in it, and the kept text is an excerpt of it. Field roles and relationships${outcome ? ', and the outcome class,' : ''} are model interpretations, not independently verified facts; read the source context before acting.` } };
 }

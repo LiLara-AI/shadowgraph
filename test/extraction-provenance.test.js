@@ -121,7 +121,7 @@ test('a contextual decision whose reason does not name its alternative keeps the
   assert.equal(record.values.chosen, chosen);
   assert.deepEqual(record.alternatives, [{ label: alternative }], 'the reason names nothing in the alternative, so it is not linked to it');
   assert.equal(Object.hasOwn(record.values, 'reason'), false);
-  assert.ok(record.interpretation.fieldMapping.every(mapping => mapping.name !== 'reason'));
+  assert.equal(record.interpretation.statedReason, reason, 'it is kept as the reason the message states');
   assert.equal(record.interpretation.sourceText, source, 'the unlinked reason stays in the quoted source');
   assert.equal(record.claims.length, 1);
   assert.equal(record.claims[0].text, source);

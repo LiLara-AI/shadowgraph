@@ -151,6 +151,7 @@ function decisiveTexts(record) {
       add(`alternatives[${index}].label`, alternative.label); add(`alternatives[${index}].reasonRejected`, alternative.reasonRejected);
       listOf(alternative.reopenWhen).forEach((rule, ruleIndex) => add(`alternatives[${index}].reopenWhen[${ruleIndex}]`, ruleText(rule)));
     });
+    add('statedReason', record.interpretation?.statedReason);
     listOf(record.assumptions).forEach((assumption, index) => add(`assumptions[${index}]`, assumption));
     if (isObject(record.outcome)) {
       const { status, ...rest } = record.outcome;
@@ -224,6 +225,7 @@ export function t1Parts(record) {
       add(`alternatives[${index}]`, `rejected ${show(alternative.label)}${given(alternative.reasonRejected) ? `, recorded reason ${show(alternative.reasonRejected)}` : ''}`);
       listOf(alternative.reopenWhen).forEach((rule, ruleIndex) => add(`alternatives[${index}].reopenWhen[${ruleIndex}]`, `recorded reopen condition for ${show(alternative.label)}: ${ruleText(rule)}`));
     });
+    if (interpreted && given(record.interpretation.statedReason)) add('statedReason', `stated reason ${show(record.interpretation.statedReason)} (model-proposed, not verified)`);
     listOf(record.assumptions).forEach((assumption, index) => add(`assumptions[${index}]`, `recorded assumption ${show(assumption)}`));
     if (record.outcome != null) add('outcome', `outcome ${isObject(record.outcome) ? vocab(record.outcome.status) : show(record.outcome)}`);
   } else if (record.kind === 'attempt') {

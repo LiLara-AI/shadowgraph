@@ -287,6 +287,38 @@ test('a reason said as the rejected option\'s own is kept even when it names no 
   assert.equal(decide('Plain parsing returns NaN for both inputs.').alternatives[0].reasonRejected, undefined);
 });
 
+// 2026-12-30 live turn: "I rejected it for speed: ..." names the option only as "it", so the
+// reason was linked to nothing and dropped, and a fresh session was told the choice without its why.
+test('a decision\'s reason that is no named option\'s own is kept as the reason it states, and delivered', () => {
+  const picked = 'The final version walks both strings and remembers only the most recent `*`.';
+  const other = 'I also wrote the regex version with escaping fixed.';
+  const why = 'I rejected it for speed: on a name that does not match, each extra `*` made it far slower.';
+  const stop = { id: 'capture_stop', source: { event: 'Stop', role: 'assistant' } };
+  const text = `[user asked]\nMatch file names.\n\n[assistant reported at the end of the turn]\n${picked}\n\n${other} It got every sample right. ${why}`;
+  const decide = given => prepareExtraction(stop, text, { records: [{ kind: 'decision', fields: fields(stop.id, given) }] }, { ...quoted, turn: { memberRefs: ['capture_ask'] } }).records[0];
+  const kept = decide([['chosen', picked], ['alternative', other], ['reason', why]]);
+  assert.deepEqual(kept.alternatives, [{ label: other }], 'it is still not linked to the option');
+  assert.equal(Object.hasOwn(kept.values, 'reason'), false);
+  assert.equal(kept.interpretation.statedReason, why);
+  // With no rejected option named, the choice keeps its reason too.
+  assert.equal(decide([['chosen', picked], ['reason', why]]).interpretation.statedReason, why);
+  // A reason linked to its option is said once.
+  const linked = 'the regex version was far slower on long names';
+  assert.equal(Object.hasOwn(prepareExtraction(stop, `${text} ${linked}`, { records: [{ kind: 'decision', fields: fields(stop.id, [['chosen', picked], ['alternative', other], ['reason', linked]]) }] },
+    { ...quoted, turn: { memberRefs: ['capture_ask'] } }).records[0].interpretation, 'statedReason'), false);
+
+  const record = { id: 'decision_1', kind: 'decision', project: 'fixture', status: 'proposed', createdAt: START, title: picked, chosen: picked, alternatives: kept.alternatives, interpretation: kept.interpretation };
+  const parts = t1Parts(record);
+  assert.equal(parts.find(part => part.name === 'statedReason').text, `stated reason ${JSON.stringify(why)} (model-proposed, not verified)`);
+  assert.ok(parts.findIndex(part => part.name === 'statedReason') > parts.findIndex(part => part.name === 'alternatives[0]'));
+  // Its negation is read like any other decisive text.
+  assert.ok(t1Line(record).polarity.span.some(({ field }) => field === 'statedReason'));
+  // It is a copy of the turn's words: deleting a member of the turn removes it.
+  const without = withoutSourceCopies(record, new Set(['capture_ask']));
+  assert.equal(Object.hasOwn(without.interpretation, 'statedReason'), false);
+  assert.ok(!t1Parts(without).some(part => part.name === 'statedReason'));
+});
+
 // 2026-12-15 live turn: the chosen sentence quoted a regex, `^P(nW)?(nD)?...$`, and the
 // whole decision was dropped as a question. A ? inside inline code asks nothing.
 test('a ? inside inline code is no question; a question outside code is still left out', () => {
