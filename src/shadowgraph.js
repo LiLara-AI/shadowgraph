@@ -35,7 +35,7 @@ import { CREDENTIAL_WITHHELD, captureWithheld, redactText, redactValue, withhold
 import { provenToolInputSplit } from './internal/tool-material.js';
 import { RAW_EXPIRED, RAW_RETENTION_DAYS, captureRawExpired, effectiveCaptureExpiry, hasCaptureRetentionState } from './internal/capture-retention.js';
 import { invalidatedCaptureTokens } from './internal/capture-generation.js';
-import { sessionConversationCaptures, workerReason } from './internal/extraction-session.js';
+import { isToolCall, sessionConversationCaptures, workerReason } from './internal/extraction-session.js';
 import { PRIOR_SETUP, sameExtractionBinding } from './internal/extraction-provenance.js';
 import { DELETION_INTENT, DELETION_VIEW, IDEMPOTENCY_KEY_WITHHELD, PURGE_AWARE_RESTORE_UNSUPPORTED, PURGE_BACKUPS_STATEMENT, SCOPE_KEY_WITHHELD, SESSION_WITHHELD, deletionError, journalHead } from './internal/deletion-knowledge.js';
 
@@ -1623,21 +1623,33 @@ export function createShadowGraph(options = {}) {
   // stays as a content-free skeleton, so the journal still rebuilds.
   // shortcut: the skeletons (under 1 KB a capture) are never dropped; add a journal
   // checkpoint when they near the ceiling, at roughly 15 000 captures.
-  function retireCaptures(withheld = new Set()) {
+  // `pressed`: the store nears its ceiling, where it would refuse everything new.
+  // The older half of the tool calls read with their turn (the Stop's last
+  // receipt lists them) then goes at once, whatever its age: they are most of
+  // what a busy day adds.
+  function retireCaptures({ pressed = false } = {}, withheld = new Set()) {
     // A withheld record's citation counts too, as at expiry; a withheld capture is only the owner's to remove.
     if (deletion.has('held')) {
       const held = new Set(withheldCaptures().map(byId));
       unhold();
-      try { return retireCaptures(held); } finally { hold(); }
+      try { return retireCaptures({ pressed }, held); } finally { hold(); }
     }
     const at = now();
     const cited = new Set([...records.values(), ...facts.values()].flatMap((entity) => [entity.captureRef,
       ...(entity.claims ?? []).map((claim) => claim?.sourceRef), ...(entity.causalClaim?.evidence ?? []).map((evidence) => evidence?.sourceRef)]));
-    const remove = [...captures.values()].filter((item) => {
+    const free = [...captures.values()].filter((item) => ['extracted', 'blocked'].includes(item.state)
+      && !withheld.has(item.id) && !cited.has(item.id) && !cited.has(item.contentRef) && !item.producedRecordIds?.some((recordId) => records.has(recordId) || facts.has(recordId)));
+    const old = new Set(free.filter((item) => {
       const expiry = effectiveCaptureExpiry(item, retentionPolicy());
-      return expiry !== null && Date.parse(expiry) + RAW_RETENTION_DAYS * 86_400_000 <= Date.parse(at) && ['extracted', 'blocked'].includes(item.state)
-        && !withheld.has(item.id) && !cited.has(item.id) && !cited.has(item.contentRef) && !item.producedRecordIds?.some((recordId) => records.has(recordId) || facts.has(recordId));
-    }).map((item) => ({ id: item.id, mode: 'logical' }));
+      return expiry !== null && Date.parse(expiry) + RAW_RETENTION_DAYS * 86_400_000 <= Date.parse(at);
+    }));
+    if (pressed) {
+      const turns = new Set([...captures.values()].flatMap((item) => (item.state === 'extracted' && item.receipts?.at(-1)?.turnMembers) || []));
+      const read = free.filter((item) => isToolCall(item) && turns.has(item.id) && !old.has(item))
+        .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.occurrenceSeq - right.occurrenceSeq);
+      for (const item of read.slice(0, Math.ceil(read.length / 2))) old.add(item);
+    }
+    const remove = [...old].map((item) => ({ id: item.id, mode: 'logical' }));
     if (remove.length) reapplyDeletion({ remove }, { journal: false, captureDeleted: true, retired: true });
     return { retired: remove.length };
   }
