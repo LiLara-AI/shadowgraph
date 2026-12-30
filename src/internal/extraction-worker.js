@@ -216,10 +216,11 @@ export async function setAsideToolCalls(options) {
   });
 }
 
-// Removes the captures whose retention is long over, of every project (retireCaptures, shadowgraph.js).
+// Removes the captures whose retention is long over, of every project, and, once the
+// store passes three quarters of its ceiling, older read tool calls (retireCaptures, shadowgraph.js).
 export async function retireCaptures(options) {
   return fenced(options, async ({ graph, commit }) => {
-    const result = privilegedRetireCaptures(graph);
+    const result = privilegedRetireCaptures(graph, { pressed: options.storeBytes > options.maxStoreBytes * 0.75 });
     if (result.retired) await commit(privilegedSnapshot(graph));
     return result;
   });

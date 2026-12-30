@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The store no longer waits out the retention period while it fills to its 16 MiB capture ceiling. Once it passes three quarters of it, each extraction worker run removes the older half of the tool calls already read with their turn, raw text included. Prompts, reports, tool calls not read yet and learned records stay.
 - A decision keeps the reason it was made when the reason names no rejected option ("I rejected it for speed"). It is delivered with the decision as its `stated reason`, labelled `model-proposed, not verified`. Before, only a reason that could be linked to the wording of one rejected option was kept, and any other was dropped from the record. Decisions already stored are not changed.
 - Removing old captures no longer takes the source excerpt from the records learned from their turn, or marks that source unavailable. An excerpt already removed is not restored.
 - Capture no longer stops for good after a few thousand items. What was left of a capture after its raw text expired (its record, its retry value and a copy in each journal entry) stayed in the store until the 16 MiB capture ceiling refused everything new. The extraction worker now removes it one retention period after expiry, unless a record cites the capture or came from it. Its journal entries stay as content-free skeletons, so the journal still rebuilds. The JSON store is also written without indentation, about a quarter smaller.

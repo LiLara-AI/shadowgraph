@@ -82,3 +82,41 @@ test('a withheld capture is left for the owner, and a session whose Stop is reti
   assert.equal(session('s2').cursor, undefined);
   assert.deepEqual(session('s3').cursor.blocked, blocked, 'a refusal to read stays');
 });
+
+// 2026-12-30: one busy day records several hundred tool calls at about 16 KB each, so the
+// store could pass its ceiling long before their two retention periods are over.
+test('a store near its ceiling gives up the older half of the tool calls whose turn was read, and nothing else', async (t) => {
+  const root = await scratchDirectory(t), file = join(root, 'memory');
+  const at = '2026-10-01T00:00:00.000Z';
+  const options = { type: 'json', file, env: { SHADOWGRAPH_HOME: root }, now: () => at, project: 'p' };
+  const graph = createShadowGraph({ now: () => at });
+  const capture = (event, sessionId, n = 0) => privilegedRecordCapture(graph, { project: 'p', originId: 'o', text: `${event} ${n}`, admission,
+    source: { event, sessionId, role: event === 'Stop' ? 'assistant' : event === 'PostToolUse' ? 'tool' : 'user', ...(event === 'PostToolUse' ? { toolCallId: `${sessionId}-${n}` } : {}) } }).id;
+  const turn = (sessionId, first, count) => [capture('UserPromptSubmit', sessionId, first), ...Array.from({ length: count }, (_, i) => capture('PostToolUse', sessionId, first + i))];
+  const [ask, ...read] = turn('s1', 0, 6);
+  const stop = capture('Stop', 's1');
+  const [, ...unread] = turn('s1', 10, 2);
+  const waiting = capture('Stop', 's1', 1);
+  const [, ...open] = turn('s2', 20, 2);
+  const [, ...tooLong] = turn('s3', 30, 2);
+  const alone = capture('Stop', 's3');
+  const data = privilegedSnapshot(graph);
+  // Every tool call is set aside as soon as it is seen; the first Stop was read with
+  // its turn, the second waits, s2's turn is still open, and s3's was too long, so its Stop was read alone.
+  for (const item of data.records) if (item.id !== waiting) item.state = 'extracted';
+  data.records.find((item) => item.id === stop).receipts = [{ turnMembers: [ask, ...read] }];
+  data.records.find((item) => item.id === alone).receipts = [{}];
+  await writeFile(file, JSON.stringify({ ...data, journal: [] }));
+  const MiB = 2 ** 20;
+  assert.deepEqual(await retireCaptures({ ...options, storeBytes: 12 * MiB, maxStoreBytes: 16 * MiB }), { retired: 0 }, 'at three quarters nothing goes early');
+  assert.deepEqual(await retireCaptures(options), { retired: 0 }, 'nor without a size');
+  assert.deepEqual(await retireCaptures({ ...options, storeBytes: 12 * MiB + 1, maxStoreBytes: 16 * MiB }), { retired: 3 });
+  const left = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(captureIds(left).filter((id) => read.includes(id)), read.slice(3), 'the oldest go first');
+  for (const id of [ask, stop, waiting, ...unread, ...open, ...tooLong, alone]) assert.ok(captureIds(left).includes(id));
+  assert.equal(left.captureContent.length, left.records.length, 'their text goes with them');
+  const after = createShadowGraph({ now: () => at });
+  after.importData(left);
+  assert.equal(privilegedValidate(after).valid, true);
+  assert.equal(privilegedRebuild(after).rebuildable, true);
+});

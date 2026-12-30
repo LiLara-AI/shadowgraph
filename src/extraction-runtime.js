@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createExtractor } from './extractor.js';
-import { activeCapture } from './capture-hook.js';
+import { activeCapture, admissionLimits, storeFootprint } from './capture-hook.js';
 import { readStoreForDelivery } from './delivery.js';
 import { pinnedRuntime } from './host-hooks.js';
 import { createShadowGraph } from './shadowgraph.js';
@@ -80,7 +80,7 @@ export async function runActivatedExtraction({ env = process.env, project, origi
         return { scopes };
       };
       // Housekeeping never stops extraction: what one worker could not retire, the next does.
-      await retireCaptures({ type: activation.store.storage, file: activation.store.file, env, originId: capture.originId, guard, now, signal: controller.signal, lockTimeoutMs: 1000 }).catch(() => {});
+      await retireCaptures({ storeBytes: await storeFootprint(activation.store.file), maxStoreBytes: admissionLimits(capture.limits).maxStoreBytes, type: activation.store.storage, file: activation.store.file, env, originId: capture.originId, guard, now, signal: controller.signal, lockTimeoutMs: 1000 }).catch(() => {});
       const executor = executorFactory({ executable: activation.executor.executable, env, expectedReceipt: activation.executor, supervision: { env, activationId: activation.activationId } });
       const running = new Set(); let result, began = false, uncertain = false, completed = 0, rounds = 0;
       try {

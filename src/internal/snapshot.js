@@ -100,8 +100,8 @@ export function privilegedExpireCapture(graph, options) {
 }
 
 // The extraction worker's own housekeeping: it invalidates captures, which a hook's write may not.
-export function privilegedRetireCaptures(graph) {
-  return primitive(graph, 'retireCaptures', 'privilegedRetireCaptures')();
+export function privilegedRetireCaptures(graph, options) {
+  return primitive(graph, 'retireCaptures', 'privilegedRetireCaptures')(options);
 }
 
 export function privilegedInspectCapture(graph, input) {
