@@ -394,6 +394,46 @@ test('a decision\'s reason that is no named option\'s own is kept as the reason 
   assert.ok(!t1Parts(without).some(part => part.name === 'statedReason'));
 });
 
+// 2026-12-30 live turn: "speed on the case you named." reached a new session beside 240 characters
+// around the choice, which the line already gave whole, and none around the reason.
+test('a delivered record\'s source excerpt is the text around its reason, whichever way the reason is kept', () => {
+  const picked = 'I settled on the single-pass version.', why = 'speed on the case you named.';
+  const source = `[user asked]\nA large array and a small k. [...] ${picked} ${'It keeps the best numbers seen so far. '.repeat(8)}[...] On a million numbers it took 9 ms, sorting 310 ms. **Why:** ${why} ${'Both give the same result. '.repeat(8)}`;
+  const excerptOf = fields => t1Parts({ id: 'record_1', project: 'fixture', status: 'proposed', createdAt: START, ...fields,
+    interpretation: { status: 'model_proposed', sourceText: source, sourceExcerpt: true, ...fields.interpretation } }).find(part => part.name === 'sourceContext').text;
+  const decision = { kind: 'decision', title: picked, chosen: picked };
+  for (const record of [{ ...decision, interpretation: { statedReason: why } },
+    { ...decision, alternatives: [{ label: 'sorting a copy' }, { label: 'sorting', reasonRejected: why }] },
+    { kind: 'attempt', solution: picked, result: 'It took 9 ms.', reason: why }]) {
+    assert.match(excerptOf(record), /sorting 310 ms\. \*\*Why:\*\* speed on the case you named\./);
+    assert.match(excerptOf(record), /\(240 of \d+ characters; full text via shadowgraph_expand\)$/);
+  }
+  // With no reason, or one the kept source does not hold, it is the text around the record's own words.
+  for (const record of [decision, { ...decision, interpretation: { statedReason: 'words the source does not hold' } }]) assert.ok(excerptOf(record).includes(picked));
+});
+
+// The case that reason points at was in the user's request, and the turn reader, never told what a
+// goal is for, gave none in any of 13 live decisions.
+test('the turn reader is asked for the goal a reason points at, and the goal is kept and delivered', () => {
+  const stop = { id: 'capture_stop', source: { event: 'Stop', role: 'assistant' } };
+  const goal = 'one array of a million random numbers with `k` of 10', picked = 'I settled on the single-pass version.', why = 'speed on the case you named';
+  const text = `[user asked]\nTime both on ${goal}, then keep one. Which is faster?\n\n[assistant reported at the end of the turn]\n${picked} **Why:** ${why}.`;
+  const turn = { memberRefs: ['capture_ask'] };
+  assert.match(extractionRequest(stop, text, quoted, { turn }).prompt, /as goal the user's own words for what the choice had to serve/);
+  const decide = given => prepareExtraction(stop, text, { records: [{ kind: 'decision', fields: fields(stop.id, [['chosen', picked], ['goal', given], ['reason', why]]) }] }, { ...quoted, turn }).records[0];
+  const { values, interpretation } = decide(goal);
+  const line = t1Line({ id: 'decision_1', kind: 'decision', project: 'fixture', status: 'proposed', createdAt: START, ...values, interpretation }, { ceiling: 4096 }).line;
+  assert.ok(line.includes(`goal ${JSON.stringify(goal)}`) && line.includes(`stated reason ${JSON.stringify(why)}`), line);
+  // Requests are often questions: a goal that cannot be kept costs the goal, not the decision and its reason.
+  for (const unusable of ['Which is faster?', 'the user wants speed', '[withheld]']) {
+    const kept = decide(unusable);
+    assert.equal(kept?.values.chosen, picked, unusable);
+    assert.equal(kept.interpretation.statedReason, why);
+    assert.equal(Object.hasOwn(kept.values, 'goal'), false);
+    assert.ok(!kept.interpretation.fieldMapping.some(mapping => mapping.name === 'goal'));
+  }
+});
+
 // 2026-12-15 live turn: the chosen sentence quoted a regex, `^P(nW)?(nD)?...$`, and the
 // whole decision was dropped as a question. A ? inside inline code asks nothing.
 test('a ? inside inline code is no question; a question outside code is still left out', () => {

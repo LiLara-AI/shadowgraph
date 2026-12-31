@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A delivered reason can be understood without expanding its record. The source excerpt beside a decision or an attempt is now the text around its reason; before, it was the text around the choice, which the line already gives whole. The turn reader is also asked for the user's own words the reason points at, kept as the decision's `goal`: "speed on the case you named" now comes with the case. The excerpt changes for stored records too; a goal is recorded for new decisions only.
 - The store no longer waits out the retention period while it fills to its 16 MiB capture ceiling. Once it passes three quarters of it, each extraction worker run removes the older half of the tool calls already read with their turn, raw text included. Prompts, reports, tool calls not read yet and learned records stay.
 - A decision keeps the reason it was made when the reason names no rejected option ("I rejected it for speed"). It is delivered with the decision as its `stated reason`, labelled `model-proposed, not verified`. Before, only a reason that could be linked to the wording of one rejected option was kept, and any other was dropped from the record. Decisions already stored are not changed.
 - Removing old captures no longer takes the source excerpt from the records learned from their turn, or marks that source unavailable. An excerpt already removed is not restored.

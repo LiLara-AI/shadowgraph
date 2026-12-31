@@ -187,16 +187,17 @@ function reasonPart(record) {
 }
 
 // The extractor's source message is the whole report, the same for every
-// record drawn from it, so a line carries only a window of it around the
-// record's own text (or its start when that text is not found there); null
-// when the message is short enough to carry whole.
+// record drawn from it, so a line carries only a window of it: around the
+// record's reason, whose meaning is often in the words before it, or else its
+// own text (or its start when neither is found there); null when the message
+// is short enough to carry whole.
 const SOURCE_EXCERPT_CHARS = 240;
 function sourceExcerpt(record) {
   const text = String(record.interpretation?.sourceText ?? '');
   const source = Array.from(text);
   if (source.length <= SOURCE_EXCERPT_CHARS) return null;
-  const anchor = [record.text, record.chosen, record.solution, record.title].find(given);
-  const found = anchor ? text.toLowerCase().indexOf(String(anchor).trim().toLowerCase()) : -1;
+  const anchors = [record.interpretation.statedReason, ...listOf(record.alternatives).map((alternative) => alternative?.reasonRejected), record.reason, record.text, record.chosen, record.solution, record.title];
+  const found = anchors.filter(given).map((anchor) => text.toLowerCase().indexOf(String(anchor).trim().toLowerCase())).find((index) => index >= 0) ?? -1;
   // In characters, not UTF-16 units, so the window never splits one.
   const at = found < 0 ? -1 : Array.from(text.slice(0, found)).length;
   const start = at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - SOURCE_EXCERPT_CHARS));
