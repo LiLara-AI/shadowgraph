@@ -23,6 +23,7 @@ import { DELIVERY_CAP_BYTES, DELIVERY_FRAME, deliveryEndLine } from './internal/
 import { attachDeletionView, DELETION_PENDING_UNSUPPORTED, DELETION_VIEW, readUnfenced } from './internal/deletion-knowledge.js';
 import { fenceLockPath } from './revision-store.js';
 import { flaggedText, jsonLiterals, redactText, redactValue } from './internal/redaction.js';
+import { matchKey } from './internal/transcript.js';
 
 export { DELIVERY_CAP_BYTES, DELIVERY_FRAME, redactText, redactValue };
 const PROCESSING = 'processing: {"capture":"not_active","extraction":"not_active"}';
@@ -354,6 +355,17 @@ function correctionsAfter(items) {
   return [...ordered];
 }
 
+// A record that repeats, word for word, another one delivered with it says
+// nothing new, so it takes room only when everything else has had its turn.
+// The statement is compared too: Codex names every record it delivered, also
+// beside what is new.
+function repeatsLast(items, records) {
+  const said = (id) => { const record = records.get(id), text = record?.chosen ?? record?.text; return typeof text === 'string' ? matchKey(text) : null; };
+  const listed = new Set(items.map(idOf));
+  const repeat = (item) => { const own = said(idOf(item)); return own !== null && (records.get(idOf(item)).memoryDependencies ?? []).some((id) => listed.has(id) && said(id) === own); };
+  return [...items.filter((item) => !repeat(item)), ...items.filter(repeat)];
+}
+
 const PROJECT_UNRESOLVED = { code: 'project_unresolved', detail: 'No project was resolved for this workspace, so no project memory was searched.' };
 // A session start with no record says why, where the capture status shows it,
 // and what changes it; otherwise its own limitation stands. Extraction is
@@ -369,7 +381,7 @@ function emptyReason(capturing, extracting, status) {
   if (extracting && waiting) return { code: 'extraction_pending', detail: `No memory is delivered yet because ${waiting} captured item${waiting === 1 ? ' of this project is' : 's of this project are'} not yet processed by extraction; the worker runs after each session's Stop, and \`shadowgraph extract --status\` shows the queue.` };
   return null;
 }
-const NOT_ASSESSED = { code: 'relevance_not_assessed', detail: `No prompt has been given yet, so relevance was not assessed: the working set follows, newest first and mixed by kind among its first ${MAX_PAGE_LIMIT} records (current decisions, failed and reusable attempts, then stale facts, and a correction after the record it corrects), as far as the payload cap allows. The semantic signal is unavailable on this path.` };
+const NOT_ASSESSED = { code: 'relevance_not_assessed', detail: `No prompt has been given yet, so relevance was not assessed: the working set follows, newest first and mixed by kind among its first ${MAX_PAGE_LIMIT} records (current decisions, failed and reusable attempts, then stale facts, a correction after the record it corrects, and a repeat of another listed record last), as far as the payload cap allows. The semantic signal is unavailable on this path.` };
 
 // SessionStart delivers the working set, the read's declared fallback when no
 // signal can establish relevance (G-5 §9), and says what state memory is in:
@@ -487,7 +499,8 @@ export async function runDeliver({ args = [], readInput = () => '', file, storag
     // Lines first, then full records, each in the read's order: a full record
     // of several kilobytes ranked first left no room for the relevant lines
     // behind it (live proof run 2, case C3r).
-    const items = [...derived.filter((item) => item.tier === 'T1'), ...derived.filter((item) => item.tier !== 'T1')];
+    const items = repeatsLast([...derived.filter((item) => item.tier === 'T1'), ...derived.filter((item) => item.tier !== 'T1')],
+      session ? new Map(relevant.items.map((item) => [item.record?.id, item.record])) : records);
     emit(assemblePayload({ head, items: session ? correctionsAfter(items) : items, processing }).text);
   } catch {
     // Degraded, never blocking: nothing on stderr and no exit code (§18.4). A
