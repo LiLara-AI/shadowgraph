@@ -307,7 +307,9 @@ stolen because it is old: a suspended owner still holds it. Versions up to 0.44.
 left an empty guard, which names nobody; it is reclaimed once it is an hour old.
 Those versions never reclaim it themselves; if you stay on one, follow the
 [stopped-writer recovery checklist](docs/migration.md#recovering-an-orphan-reclaim-guard).
-Do not remove a live writer's lock or infer an orphan from age alone.
+Do not remove a live writer's lock or infer an orphan from age alone. A dead owner
+whose process ID another program now uses reads as alive until that program exits;
+the same checklist applies.
 Lock-candidate `.lock.*.candidate` files contain ownership tokens, not store content;
 a process killed before linking can leave one. Remove such orphans only with all
 writers stopped.

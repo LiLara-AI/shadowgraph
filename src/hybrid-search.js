@@ -204,7 +204,16 @@ function primitives(value, output = []) {
   return output;
 }
 
-function searchableText(record) {
+// The user's request often names what a record is about when the answer it was
+// quoted from does not. A host's own message (it opens with a tag) is no request,
+// and the words most requests share name no topic: with them, "write a poem"
+// found every record of a turn that was asked to write something.
+// shortcut: English only, add other languages' request words when they bring noise.
+const REQUEST_WORDS = /\b(?:add|answer|ask|build|change|check|choose|code|compare|continue|create|explain|find|fix|function|give|go|help|keep|look|make|need|please|run|show|start|tell|test|thanks|try|update|use|want|work|write)\b/giu;
+const requestOf = (record) => /^\[user asked\]\n(?!<)([\s\S]*?)(?: \[\.\.\.\] |\n\n\[|$)/u.exec(record.interpretation?.sourceText ?? '')?.[1].replace(REQUEST_WORDS, ' ');
+const searchableText = (record) => [ownText(record), record.interpretation?.statedReason, requestOf(record)].join(' ');
+
+function ownText(record) {
   if (record.kind === 'memory') return [record.key, record.text, record.changeSummary, ...(record.tags ?? []), ...primitives(record.metadata)].join(' ');
   if (record.kind === 'fact') return [record.key, record.changeSummary, ...(record.tags ?? []), ...primitives(record.value)].join(' ');
   if (record.kind === 'decision') {

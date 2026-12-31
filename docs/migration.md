@@ -48,7 +48,8 @@ destination and existing admission/deletion rules.
 ### Recovering an orphan reclaim guard
 
 This applies to 0.43.1 to 0.44.4. Later versions reclaim a dead owner's guard
-themselves, and an empty guard one of those versions left once it is an hour old.
+themselves, and an empty guard one of those versions left once it is an hour old;
+they need it only when another running program reuses the dead owner's process ID.
 
 When a stale store lock needs reclamation, a leftover guard causes bounded
 `storage_lock_timeout` refusals intentionally.
