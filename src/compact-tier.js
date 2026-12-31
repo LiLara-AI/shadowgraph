@@ -218,7 +218,8 @@ function sourceExcerpt(record) {
 function headingOf(record) {
   const source = String(record.interpretation?.sourceText ?? ''), said = record.chosen ?? record.solution ?? record.text;
   const at = given(said) ? source.toLowerCase().indexOf(String(said).trim().toLowerCase()) : -1;
-  return at < 0 ? null : /\*\*(?=\S)([^*\n]{1,80}?)(?<=\S)[:.]?\*\*:?[ \t]*$/u.exec(source.slice(Math.max(0, at - 100), at))?.[1] ?? null;
+  // Bold inside a sentence is emphasis: a heading opens its line or follows a full stop, and closes with a colon or one.
+  return at < 0 ? null : /(?:^\s*|[.!?\]]\s+)(?:[-*+]\s+|\d+[.)]\s+)?\*\*(?=\S)([^*]{1,80}?)(?:[:.]\*\*|\*\*:)[ \t]*$/u.exec(source.slice(source.lastIndexOf('\n', at - 1) + 1, at))?.[1] ?? null;
 }
 
 // Every decisive part of a record's line, in the order the line carries them:
@@ -304,13 +305,14 @@ export function t1Line(record, { asOf = null, scope = {}, derivedAt = new Date()
   const inputs = t1Inputs(record, { asOf, visible });
   const shown = inputs.record;
   const digest = t1Digest(inputs);
-  const kept = [];
-  const decisiveOmitted = [];
+  const parts = t1Parts(shown), held = new Set();
   let bytes = 0;
-  for (const part of t1Parts(shown)) {
-    const size = Buffer.byteLength(part.text) + (kept.length ? 2 : 0);
-    if (bytes + size <= ceiling) { kept.push(part.text); bytes += size; } else decisiveOmitted.push(part.name);
+  // The heading takes the room the record's own parts leave.
+  for (const part of [...parts.filter(({ name }) => name !== 'heading'), ...parts.filter(({ name }) => name === 'heading')]) {
+    const size = Buffer.byteLength(part.text) + (held.size ? 2 : 0);
+    if (bytes + size <= ceiling) { held.add(part); bytes += size; }
   }
+  const decisiveOmitted = parts.filter((part) => !held.has(part)).map(({ name }) => name);
   const span = decisiveTexts(shown).filter(({ text, outcome }) => negationsIn(text, { outcome }).length).map(({ field, text }) => ({ field, text }));
   const claimClass = claimClassOf(shown);
   // A negation is settled only on a classified line, and only where a verified
@@ -319,7 +321,7 @@ export function t1Line(record, { asOf = null, scope = {}, derivedAt = new Date()
   const settled = claimClass !== 'not_classified' && span.every(({ text }) => listOf(shown.claims).some((claim) => VERIFIED_CLASSES.has(claim?.class) && sameText(claim.text, text)));
   return {
     recordId: shown.id, kind: shown.kind ?? null,
-    line: kept.join('; '),
+    line: parts.filter((part) => held.has(part)).map(({ text }) => text).join('; '),
     claimClass,
     polarity: { negated: span.length > 0, span },
     scope: {

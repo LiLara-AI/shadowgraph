@@ -454,9 +454,14 @@ test('a record quoted from after a bold heading is delivered with that heading b
   assert.match(lineOf(`**What to avoid:** ${said}`, { kind: 'attempt', solution: said, result: 'r' }), /; under the heading "What to avoid"; Attempt /);
   assert.match(lineOf(`**What to avoid:** ${said}`, { kind: 'memory', key: 'k', text: said }), /; under the heading "What to avoid"; Memory /);
   // Only what stands directly before the statement, on its line, is its heading.
-  for (const source of [`**Repeats go last:** Yes. And ${said}`, `**Foo** then **${said}**`, `**Repeats go last**\n\nSome text.\n${said}`, `**${'x'.repeat(90)}:** ${said}`, said, 'The statement is not in the kept source.']) {
+  for (const source of [`**Repeats go last:** Yes. And ${said}`, `**Foo** then **${said}**`, `Do **not** ${said}`, `The activation is **not done yet.** ${said}`, `**Repeats go last**\n\nSome text.\n${said}`, `**${'x'.repeat(90)}:** ${said}`, said, 'The statement is not in the kept source.']) {
     assert.doesNotMatch(lineOf(source, decision), /under the heading/, source);
   }
+  // It takes only the room the record's own parts leave, and is named when there is none.
+  const tried = { id: 'record_1', kind: 'attempt', project: 'fixture', createdAt: START, solution: said, result: 'r'.repeat(200), reason: 'the quota is per tenant', causalClaim: { state: 'unknown' }, interpretation: { status: 'model_proposed', sourceExcerpt: true, sourceText: `**What to avoid ${'x'.repeat(60)}:** ${said}` } };
+  const cut = t1Line(tried);
+  assert.match(cut.line, /reason "the quota is per tenant"/);
+  assert.ok(cut.decisiveOmitted.includes('heading') && !cut.decisiveOmitted.includes('reason'), cut.decisiveOmitted.join());
 });
 
 // The case that reason points at was in the user's request, and the turn reader, never told what a
