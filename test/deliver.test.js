@@ -326,6 +326,32 @@ test('SessionStart delivers the working set newest first and mixed by kind, and 
   assert.ok(items.filter((item) => item.line.startsWith('Attempt')).length >= 2);
 });
 
+// 2026-12-31, live: two of the four records a session start delivered repeated
+// decisions whose originals the cap then left out.
+test('a record that repeats another delivered record comes after everything else; a new one learned beside delivered memory keeps its place', async (t) => {
+  const { cwd, file } = await workspace(t);
+  let clock = Date.parse('2026-01-01T00:00:00.000Z');
+  const ids = {};
+  await seed(file, (graph) => {
+    const add = (name, chosen) => { ids[name] = graph.addDecision({ project: 'app', title: chosen, chosen }).id; };
+    add('original', 'invoice export uses the streaming writer');
+    add('older', 'invoice totals are rounded once');
+    add('repeat', 'invoice export uses  the **streaming** [writer](https://example.invalid/1)');
+    add('fresh', 'invoice dates stay in UTC');
+    add('explained', 'invoice totals are rounded once');
+  }, { now: () => new Date(clock += 60_000).toISOString() });
+  const payload = JSON.parse(readFileSync(file, 'utf8'));
+  // Claude Code names the record repeated; Codex names all it delivered, whatever the new record says.
+  for (const name of ['repeat', 'fresh']) Object.assign(payload.records.find((record) => record.id === ids[name]), { memoryDependencies: [ids.original], evidenceIndependence: 'derived_from_delivered_memory' });
+  // A repeat that adds the reason its original lacks is worth its place.
+  Object.assign(payload.records.find((record) => record.id === ids.explained), { memoryDependencies: [ids.older], evidenceIndependence: 'derived_from_delivered_memory', interpretation: { status: 'model_proposed', sourceText: 'rounding twice lost a cent', statedReason: 'rounding twice lost a cent' } });
+  await writeFile(file, JSON.stringify(payload));
+  const order = async (stdin) => parsed(await run([], { cwd, stdin, env: { SHADOWGRAPH_FILE: file } })).items.map((item) => Object.keys(ids).find((name) => ids[name] === idOf(item)));
+  assert.deepEqual(await order(hook('SessionStart')), ['explained', 'fresh', 'older', 'original', 'repeat']);
+  const prompted = await order(hook('UserPromptSubmit', 'Which writer does the invoice export use for dates and totals?'));
+  assert.deepEqual([prompted.length, prompted.at(-1)], [5, 'repeat']);
+});
+
 // Live proof run 2, case C3r: a prompt's read ranked a tool call of several
 // kilobytes first, delivered in full, and the relevant decisions behind it were
 // left out for size.
