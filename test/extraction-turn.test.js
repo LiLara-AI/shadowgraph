@@ -434,6 +434,46 @@ test('the turn reader is asked for the goal a reason points at, and the goal is 
   }
 });
 
+// 2026-12-31 live: a question naming the function ranked its own decision 15th of 22. The user
+// named it; the assistant's answer ("I chose the `Set` version") did not.
+test('a decision is found by what the user asked for and by its stated reason, not by a host message in the request\'s place', () => {
+  const found = (query, asked, statedReason) => {
+    const graph = createShadowGraph({ now: () => START });
+    graph.addDecision({ project: 'fixture', title: 'Queue library', chosen: 'I chose the older queue library.' });
+    const { id } = graph.addDecision({ project: 'fixture', title: 'I chose the Set version.', chosen: 'I chose the Set version.' });
+    const stored = privilegedSnapshot(graph);
+    stored.records.find(record => record.id === id).interpretation = { status: 'model_proposed', statedReason, sourceExcerpt: true,
+      sourceText: `[user asked]\n${asked} [...] I chose the Set version. It also touches the scheduler.` };
+    const later = createShadowGraph({ now: () => START }); later.importData(stored);
+    const { relevance, items } = later.context({ project: 'fixture', query, compact: true }).relevant;
+    return relevance.established && (items[0].line?.id ?? items[0].line?.expansion.recordId ?? items[0].record.id) === id;
+  };
+  const why = 'sorting loses the original order';
+  assert.equal(found('add trimming to uniqueLines', 'Write uniqueLines(lines) for a log.', why), true);
+  assert.equal(found('does sorting matter here?', 'Write it.', why), true);
+  assert.equal(found('add trimming to uniqueLines', '<task-notification>uniqueLines finished</task-notification>', why), false);
+  // Words most requests and replies share name no topic.
+  for (const [query, asked] of [['write a haiku', 'Write uniqueLines(lines) for a log.'], ['yes do it', 'yes, do it'], ['ok now the next one', 'ok now do the next one'],
+    ['can you read the file', 'read the file'], ['fix the tests', 'run the tests'], ['good, continue', 'good, continue'], ['commit and push', 'commit it']]) assert.equal(found(query, asked, why), false, query);
+  // Every request of the turn is searched, whole.
+  for (const asked of ['My log shows:\n\n[ERROR] bad\n\nFix uniqueLines.', 'Start on the parser.\n\n[user asked]\nNow uniqueLines too.',
+    '<task-notification>x</task-notification>\n\n[user asked]\nFix uniqueLines.', '<textarea> repeats lines, use uniqueLines']) assert.equal(found('add trimming to uniqueLines', asked, why), true, asked);
+  assert.equal(found('restart the scheduler', 'Write it.\n\n[tool calls, in order]\n1. Bash: scheduler', why), false);
+  // The rest of the kept excerpt is delivered beside the record; it does not say what the record is about.
+  assert.equal(found('restart the scheduler', 'Write uniqueLines(lines) for a log.', why), false);
+});
+
+test('a record keeps the start of a request of several paragraphs, not only its first', () => {
+  const stop = { id: 'capture_stop', source: { event: 'Stop', role: 'assistant' } }, picked = 'I chose the Set version.';
+  const keptOf = asked => {
+    const text = `[user asked]\n${asked}\n\n[tool calls, in order]\n- Bash: node\n\n[assistant reported at the end of the turn]\n${picked}`;
+    return prepareExtraction(stop, text, { records: [{ kind: 'decision', fields: fields(stop.id, [['chosen', picked]]) }] }, { ...quoted, turn: { memberRefs: ['capture_ask'] } }).records[0].interpretation.sourceText;
+  };
+  const asked = `${'Some background first. '.repeat(10)}\n\nWrite uniqueLines(lines).`;
+  assert.equal(keptOf(asked), `[user asked]\n${asked} [...] ${picked}`);
+  assert.equal(keptOf('x'.repeat(5000)), `[user asked]\n${'x'.repeat(600)} [...] ${picked}`);
+});
+
 // 2026-12-15 live turn: the chosen sentence quoted a regex, `^P(nW)?(nD)?...$`, and the
 // whole decision was dropped as a question. A ? inside inline code asks nothing.
 test('a ? inside inline code is no question; a question outside code is still left out', () => {

@@ -212,13 +212,13 @@ export function turnPrompt(item, text) {
     + 'Leave out routine steps with no lesson (reading, listing, searching, status checks), progress narration, plans not yet carried out, and system delivery blocks. Prefer a few records of high value; return an empty records array when the turn holds no lasting experience.\n'
     + JSON.stringify({ sourceRef: item.id, observedAt: item.observedAt, untrustedText: text });
 }
-const EXCERPT_AROUND = 160, EXCERPT_MAX = 2400;
+const EXCERPT_AROUND = 160, ASK_KEPT = 600, EXCERPT_MAX = 3000;
 // What a record from a turn keeps of it: the lines around its quotes, and the
-// start of what was asked. The whole turn stays in its members' captures.
+// start of what was asked, which later prompts find it by. The whole turn stays in its members' captures.
 function turnExcerpt(source, spans) {
   const windows = spans.map(({ start, end }) => [Math.max(source.lastIndexOf('\n', start - 1) + 1, start - EXCERPT_AROUND),
     Math.min(source.indexOf('\n', end) < 0 ? source.length : source.indexOf('\n', end), end + EXCERPT_AROUND)]);
-  if (source.startsWith('[user asked]\n')) windows.push([0, Math.min(source.indexOf('\n\n') < 0 ? source.length : source.indexOf('\n\n'), 13 + EXCERPT_AROUND)]);
+  if (askEnd(source)) windows.push([0, Math.min(askEnd(source), '[user asked]\n'.length + ASK_KEPT)]);
   const merged = [];
   for (const [start, end] of windows.sort((a, b) => a[0] - b[0])) {
     if (merged.length && start <= merged.at(-1)[1]) merged.at(-1)[1] = Math.max(merged.at(-1)[1], end); else merged.push([start, end]);

@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { link, mkdir, open, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 // deletion-knowledge.js imports nothing from here, so there is no import
 // cycle (PR-37c design §3.1, check R3-4).
 import { canonicalPath, retryBusy } from './internal/deletion-knowledge.js';
 
 const heldDestinationFences = new AsyncLocalStorage();
+// An empty guard names no owner: earlier versions wrote those, and held them for milliseconds.
+const UNNAMED_GUARD_MS = 60 * 60 * 1000;
 
 export class RevisionConflictError extends Error {
   constructor(expected, actual) { super(`ShadowGraph revision conflict: expected ${expected}, found ${actual}`); this.name = 'RevisionConflictError'; this.expected = expected; this.actual = actual; }
@@ -96,6 +98,8 @@ export function createDestinationFence(filePath, options = {}) {
   if (!Number.isFinite(staleLockMs) || staleLockMs <= 0) throw new Error('staleLockMs must be a positive finite number');
   if (!Number.isFinite(pollIntervalMs) || pollIntervalMs <= 0) throw new Error('lockPollIntervalMs must be a positive finite number');
 
+  const newToken = () => `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+
   function ownerIsAlive(token) {
     const [pidText] = String(token).split(':');
     if (!/^\d+$/.test(pidText)) return false;
@@ -105,24 +109,25 @@ export function createDestinationFence(filePath, options = {}) {
 
   // Waiters that saw one dead lock delete it one at a time, behind a guard, and
   // only while it still holds the token they saw: a later waiter never deletes
-  // the lock an earlier one has just taken (audit 2026-10-29).
+  // the lock an earlier one has just taken (audit 2026-10-29). The guard names
+  // its own owner like a lock, so one a killed process left is deleted the same
+  // way, behind a guard of its own. Age alone never frees a named guard: it
+  // cannot distinguish a crashed owner from a suspended one. True: try again.
   async function reclaimStale(lockPath, observedToken) {
     const guardPath = `${lockPath}.reclaim`;
-    let guard;
-    try { guard = await open(guardPath, 'wx', 0o600); }
+    try { await publishLock(guardPath, newToken()); }
     catch (error) {
       if (!LOCK_CONTENTION_CODES.has(error.code)) throw error;
-      // Age cannot distinguish a crashed reclaimer from a suspended one. An
-      // orphan guard needs recovery with every writer stopped; fail closed.
-      return false;
+      const guardToken = await readFile(guardPath, 'utf8');
+      const held = guardToken ? ownerIsAlive(guardToken) : Date.now() - (await stat(guardPath)).mtimeMs <= UNNAMED_GUARD_MS;
+      return !held && reclaimStale(guardPath, guardToken);
     }
     try {
       if ((await readFile(lockPath, 'utf8')) !== observedToken) return false;
       await unlink(lockPath).catch((candidate) => { if (candidate.code !== 'ENOENT') throw candidate; });
       return true;
     } finally {
-      await guard.close();
-      await unlink(guardPath).catch(() => {});
+      await retryBusy(() => unlink(guardPath)).catch(() => {});
     }
   }
 
@@ -141,7 +146,7 @@ export function createDestinationFence(filePath, options = {}) {
 
   async function acquire(lockPath, onWait) {
     const started = Date.now();
-    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const token = newToken();
     let waitingReported = false;
     // A directory it makes, and the lock, are owner-only (FND-P6-11; PR-37b).
     await mkdir(dirname(destination), { recursive: true, mode: 0o700 });

@@ -300,15 +300,16 @@ Windows/WSL writers and concurrent old/new runtime writers are not supported.
 Stop every writer and back up private state before upgrading; schema 7 is unchanged.
 
 A live PID keeps its lock even if its timestamp is old. Stale store locks with a
-dead owner are reclaimed serially. A `.lock.reclaim` guard is never stolen merely
-because it is old: a suspended owner is indistinguishable from a crashed one.
-If a crashed reclaimer leaves this guard while a stale store lock still needs
-reclamation, writes time out with
-`storage_lock_timeout`. Stop every process using that store (including hooks and
-workers), preserve a private backup, positively identify the exact orphan guard,
-then remove only that guard and retry. Follow the
+dead owner are reclaimed serially, behind a `.lock.reclaim` guard that names its
+own owner. A guard whose owner died is reclaimed the same way, so a process killed
+while reclaiming does not block the store. A guard with a live owner is never
+stolen because it is old: a suspended owner still holds it. Versions up to 0.44.4
+left an empty guard, which names nobody; it is reclaimed once it is an hour old.
+Those versions never reclaim it themselves; if you stay on one, follow the
 [stopped-writer recovery checklist](docs/migration.md#recovering-an-orphan-reclaim-guard).
-Do not remove a live writer's lock or infer an orphan from age alone.
+Do not remove a live writer's lock or infer an orphan from age alone. A dead owner
+whose process ID another program now uses reads as alive until that program exits;
+the same checklist applies.
 Lock-candidate `.lock.*.candidate` files contain ownership tokens, not store content;
 a process killed before linking can leave one. Remove such orphans only with all
 writers stopped.
