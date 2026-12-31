@@ -6,6 +6,7 @@
 // where the record is the one a boundary-scoped public read returned.
 import { createHash } from 'node:crypto';
 import { effectiveFactExpirationBoundary, isValidIsoInstant } from './fact-validity.js';
+import { requestOf } from './hybrid-search.js';
 import { negationsIn } from './verification.js';
 import { sourceUnavailable } from './internal/source-availability.js';
 
@@ -189,9 +190,10 @@ function reasonPart(record) {
 // The extractor's source message is the whole report, the same for every
 // record drawn from it, so a line carries only a window of it: around the
 // record's reason, whose meaning is often in the words before it, or else its
-// own text (or its start when neither is found there); null when the message
+// own text (or its start when neither is found there), after the start of what
+// the user asked, which names what the record is about; null when the message
 // is short enough to carry whole.
-const SOURCE_EXCERPT_CHARS = 240;
+const SOURCE_EXCERPT_CHARS = 240, ASKED_CHARS = 80;
 function sourceExcerpt(record) {
   const text = String(record.interpretation?.sourceText ?? '');
   const source = Array.from(text);
@@ -200,9 +202,11 @@ function sourceExcerpt(record) {
   const found = anchors.filter(given).map((anchor) => text.toLowerCase().indexOf(String(anchor).trim().toLowerCase())).find((index) => index >= 0) ?? -1;
   // In characters, not UTF-16 units, so the window never splits one.
   const at = found < 0 ? -1 : Array.from(text.slice(0, found)).length;
-  const start = at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - SOURCE_EXCERPT_CHARS));
-  const end = start + SOURCE_EXCERPT_CHARS;
-  return { text: `${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: SOURCE_EXCERPT_CHARS, total: source.length };
+  const startFor = (size) => (at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - size)));
+  const request = Array.from(requestOf(record).trim()).slice(0, ASKED_CHARS), whole = startFor(SOURCE_EXCERPT_CHARS);
+  const asked = source.slice(whole, whole + SOURCE_EXCERPT_CHARS).join('').includes(request.join('')) ? [] : request;
+  const start = startFor(SOURCE_EXCERPT_CHARS - asked.length), end = start + SOURCE_EXCERPT_CHARS - asked.length;
+  return { text: `${asked.length ? `asked: ${asked.join('')} ` : ''}${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: SOURCE_EXCERPT_CHARS, total: source.length };
 }
 
 // Every decisive part of a record's line, in the order the line carries them:

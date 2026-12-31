@@ -9,15 +9,22 @@ export const isToolCall = item => ['PostToolUse', 'PostToolUseFailure'].includes
 // its Stop carried to the model is never sent itself and costs nothing.
 // Tool calls and derived records do not count. Read from the
 // journal: no counter in a payload that carries its journal grants more calls.
+// Only the last day's sends count: over its whole life, a session worked in for
+// days reached the ceiling and was never learned from again. What extraction
+// costs in all is bounded by the hourly ceiling of calls.
+const SESSION_WINDOW_MS = 24 * 60 * 60 * 1000;
 const recorded = type => type === 'capture.recorded';
-export function sessionConversationCaptures(journal, item) {
-  const sent = new Map();
+export function sessionConversationCaptures(journal, item, at) {
+  const sent = new Map(), earlier = new Map(), since = Date.parse(at) - SESSION_WINDOW_MS;
   for (const { type, payload } of journal) {
     if (payload?.kind !== 'capture' || payload.originId !== item.originId || payload.source?.sessionId !== item.source.sessionId || isToolCall(payload)) continue;
-    if (recorded(type)) sent.set(payload.id, Math.max(sent.get(payload.id) ?? 0, payload.id === item.id ? 1 : 0));
-    else if (sent.has(payload.id) && Number.isSafeInteger(payload.attempts)) sent.set(payload.id, Math.max(sent.get(payload.id), payload.attempts));
+    if (recorded(type)) sent.set(payload.id, sent.get(payload.id) ?? 0);
+    else if (sent.has(payload.id) && Number.isSafeInteger(payload.attempts)) {
+      sent.set(payload.id, Math.max(sent.get(payload.id), payload.attempts));
+      if (Date.parse(payload.updatedAt) <= since) earlier.set(payload.id, sent.get(payload.id));
+    }
   }
-  return [...sent.values()].reduce((sum, count) => sum + count, 0);
+  return [...sent].reduce((sum, [id, count]) => sum + Math.max(count - (earlier.get(id) ?? 0), id === item.id ? 1 : 0), 0);
 }
 // A turn: what one Stop closes, read as one source, so the model sees what was
 // asked, what was tried and how each tool call ended, and what was reported
