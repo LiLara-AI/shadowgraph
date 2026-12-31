@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The source excerpt beside a record learned from a turn that a host's own message started (a finished background task) no longer spends its 240 characters on that message's tags and file paths.
 - A record that repeats another delivered record word for word is now delivered last. The newest came first, so when a session quoted earlier decisions, the quotes took the place of other lessons: two of four records at one session start.
 - A long session keeps being learned from. Its ceiling of 128 conversation captures sent to the model counted over its whole life, so a session worked in for days was not read again once it got there. It now counts the last 24 hours. The ceiling of twelve calls an hour across all sessions is unchanged.
 - The source excerpt beside a decision or an attempt opens with up to 80 characters of what the user asked, within the same 240: "I chose the regular expression" now comes with "Write `chunkParagraphs(text, max)`".

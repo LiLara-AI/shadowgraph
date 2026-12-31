@@ -432,6 +432,12 @@ test('an excerpt opens with what the user asked for, in the same length', () => 
   assert.doesNotMatch(excerptOf(`Background (from the session that started this one):\n${'Context. '.repeat(60)}`), /asked: /);
   // A host's own message is not what the user asked.
   assert.doesNotMatch(excerptOf('<task-notification>chunkParagraphs is done</task-notification>'), /asked: /);
+  // Nor does it take the excerpt's room when the record's words follow it directly.
+  for (const [after, words] of [[` [...] ${why} ${'Both agree. '.repeat(30)}`, why], [`\n\n[user asked]\n${task}\n\n[assistant report, end of turn]\n${why} ${'Both agree. '.repeat(30)}`, task], [` [...] ${why}`, why]]) {
+    const text = t1Parts({ id: 'decision_1', kind: 'decision', project: 'fixture', status: 'proposed', createdAt: START, title: picked, chosen: picked,
+      interpretation: { status: 'model_proposed', sourceExcerpt: true, statedReason: why, sourceText: `[user asked]\n<task-notification>\n<task-id>b7</task-id>\n<output-file>${'x'.repeat(200)}</output-file>\n</task-notification>${after}` } }).find(part => part.name === 'sourceContext').text;
+    assert.ok(text.includes(words) && !/output-file|x{9}/.test(text), text);
+  }
 });
 
 // The case that reason points at was in the user's request, and the turn reader, never told what a
