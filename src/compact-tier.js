@@ -203,8 +203,8 @@ function sourceExcerpt(record) {
   // In characters, not UTF-16 units, so the window never splits one.
   const at = found < 0 ? -1 : Array.from(text.slice(0, found)).length;
   const startFor = (size) => (at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - size)));
-  // A window that opens in the request already shows it.
-  const asked = startFor(SOURCE_EXCERPT_CHARS) > ASKED_CHARS ? Array.from(requestOf(record).trim()).slice(0, ASKED_CHARS) : [];
+  const request = Array.from(requestOf(record).trim()).slice(0, ASKED_CHARS), whole = startFor(SOURCE_EXCERPT_CHARS);
+  const asked = source.slice(whole, whole + SOURCE_EXCERPT_CHARS).join('').includes(request.join('')) ? [] : request;
   const start = startFor(SOURCE_EXCERPT_CHARS - asked.length), end = start + SOURCE_EXCERPT_CHARS - asked.length;
   return { text: `${asked.length ? `asked: ${asked.join('')} ` : ''}${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: SOURCE_EXCERPT_CHARS, total: source.length };
 }

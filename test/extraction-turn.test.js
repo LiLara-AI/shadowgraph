@@ -422,6 +422,14 @@ test('an excerpt opens with what the user asked for, in the same length', () => 
     assert.ok(excerptOf(asked).includes(why)); assert.match(excerptOf(asked), /\(240 of \d+ characters/);
   }
   assert.ok(excerptOf(`${task} ${'More detail. '.repeat(20)}`).includes(why));
+  // Wherever the reason's window starts, the request is in the excerpt: in the window or before it.
+  for (let gap = 0; gap < 200; gap += 7) {
+    const text = t1Parts({ id: 'decision_1', kind: 'decision', project: 'fixture', status: 'proposed', createdAt: START, title: picked, chosen: picked,
+      interpretation: { status: 'model_proposed', sourceExcerpt: true, statedReason: why, sourceText: `[user asked]\nWrite chunkParagraphs(text, max). [...] ${'x'.repeat(gap)} ${why} ${'Both agree. '.repeat(30)}` } }).find(part => part.name === 'sourceContext').text;
+    assert.ok(text.includes('Write chunkParagraphs(text, max).') && text.includes(why), `gap ${gap}: ${text}`);
+  }
+  // An app preamble cut before its task, as earlier records kept it, says nothing the user asked.
+  assert.doesNotMatch(excerptOf(`Background (from the session that started this one):\n${'Context. '.repeat(60)}`), /asked: /);
   // A host's own message is not what the user asked.
   assert.doesNotMatch(excerptOf('<task-notification>chunkParagraphs is done</task-notification>'), /asked: /);
 });
@@ -485,6 +493,7 @@ test('a record keeps the start of a request of several paragraphs, not only its 
   };
   const asked = `${'Some background first. '.repeat(10)}\n\nWrite uniqueLines(lines).`;
   assert.equal(keptOf(asked), `[user asked]\n${asked} [...] ${picked}`);
+  assert.equal(keptOf(`Background (from the session that started this one):\n${'Context. '.repeat(200)}\n\nTask:\nWrite uniqueLines(lines).`), `[user asked]\nWrite uniqueLines(lines). [...] ${picked}`);
   assert.equal(keptOf('x'.repeat(5000)), `[user asked]\n${'x'.repeat(600)} [...] ${picked}`);
 });
 

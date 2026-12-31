@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { CLAIM_VERIFIER_VERSION, classifyClaim, decisionFrameClaims, mentionsAny, negationsIn, toolCallCoverageClaims } from '../verification.js';
 import { validateSchemaValue } from '../extractor.js';
+import { APP_PREAMBLE } from '../hybrid-search.js';
 import { redactText, captureWithheld } from './redaction.js';
 import { stripDeliveredBlocks } from './capture-source.js';
 
@@ -218,12 +219,13 @@ const EXCERPT_AROUND = 160, ASK_KEPT = 600, EXCERPT_MAX = 3000;
 function turnExcerpt(source, spans) {
   const windows = spans.map(({ start, end }) => [Math.max(source.lastIndexOf('\n', start - 1) + 1, start - EXCERPT_AROUND),
     Math.min(source.indexOf('\n', end) < 0 ? source.length : source.indexOf('\n', end), end + EXCERPT_AROUND)]);
-  if (askEnd(source)) windows.push([0, Math.min(askEnd(source), '[user asked]\n'.length + ASK_KEPT)]);
+  const asked = '[user asked]\n', preamble = askEnd(source) ? APP_PREAMBLE.exec(source.slice(asked.length, askEnd(source)))?.[0].length ?? 0 : 0;
+  if (askEnd(source)) windows.push([preamble && asked.length + preamble, Math.min(askEnd(source), asked.length + preamble + ASK_KEPT)]);
   const merged = [];
   for (const [start, end] of windows.sort((a, b) => a[0] - b[0])) {
     if (merged.length && start <= merged.at(-1)[1]) merged.at(-1)[1] = Math.max(merged.at(-1)[1], end); else merged.push([start, end]);
   }
-  const text = merged.map(([start, end]) => source.slice(start, end)).join(' [...] ');
+  const text = (preamble ? asked : '') + merged.map(([start, end]) => source.slice(start, end)).join(' [...] ');
   return text.length <= EXCERPT_MAX ? text : spans.map(({ start, end }) => source.slice(start, end)).join(' [...] ');
 }
 // Where the user's own words end: they are read alone, with their corrections.
