@@ -318,8 +318,8 @@ test('a turn that repeats a stored decision word for word is marked as derived f
   const again = await later('session-3', '2026-12-11T12:00:00.000Z', `${chosen}.`, `Noted. ${answer}`);
   const [said] = await again.commit(again.ids.prompt, [`${chosen}.`]);
   assert.equal(said.memoryDependencies, undefined);
-  const repeat = await later('session-4', '2026-12-11T13:00:00.000Z', 'And for empty fields?', answer);
-  assert.deepEqual((await repeat.commit(repeat.ids.stop, [chosen]))[0].memoryDependencies, [original.id]);
+  const repeat = await later('session-4', '2026-12-11T13:00:00.000Z', 'And for empty fields?', `Noted, with a link and bold: **[${chosen}](https://example.invalid/98)**.`);
+  assert.deepEqual((await repeat.commit(repeat.ids.stop, [`**[${chosen}](https://example.invalid/98)**`]))[0].memoryDependencies, [original.id]);
 
   // Once the original is replaced, choosing it again is a new decision, and a repeat of the replaced one is no longer read.
   await f.change(graph => {
@@ -438,6 +438,9 @@ test('an excerpt opens with what the user asked for, in the same length', () => 
       interpretation: { status: 'model_proposed', sourceExcerpt: true, statedReason: why, sourceText: `[user asked]\n<task-notification>\n<task-id>b7</task-id>\n<output-file>${'x'.repeat(200)}</output-file>\n</task-notification>${after}` } }).find(part => part.name === 'sourceContext').text;
     assert.ok(text.includes(words) && !/output-file|x{9}/.test(text), text);
   }
+  // A reason quoted from the host's message keeps the words around it, and a user's own message may open with any tag.
+  assert.ok(excerptOf(`<task-notification>\n<result>The Map version reorders keys, and ${why}</result>\n</task-notification>`).includes('reorders keys, and'));
+  assert.match(excerptOf('<my-element> renders twice; keep the Set dedupe.'), /asked: <my-element> renders twice; keep the Set dedupe\./);
 });
 
 // The case that reason points at was in the user's request, and the turn reader, never told what a

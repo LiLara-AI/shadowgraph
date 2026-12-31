@@ -6,7 +6,7 @@
 // where the record is the one a boundary-scoped public read returned.
 import { createHash } from 'node:crypto';
 import { effectiveFactExpirationBoundary, isValidIsoInstant } from './fact-validity.js';
-import { requestOf } from './hybrid-search.js';
+import { requestOf, HOST_MESSAGE } from './hybrid-search.js';
 import { negationsIn } from './verification.js';
 import { sourceUnavailable } from './internal/source-availability.js';
 
@@ -193,15 +193,17 @@ function reasonPart(record) {
 // own text (or its start when neither is found there), after the start of what
 // the user asked, which names what the record is about; null when the message
 // is short enough to carry whole. A host's own message that opened the turn (a
-// background task's notice) is left out: its tags and paths took the room.
+// background task's notice) is left out, unless the record's words are in it:
+// its tags and paths took the room.
 const SOURCE_EXCERPT_CHARS = 240, ASKED_CHARS = 80;
-const HOST_OPENING = /^\[user asked\]\n\s*<[a-z]+-[\s\S]*?(?: \[\.\.\.\] |\n\n(?=\[(?:user asked|tool calls, in order|assistant [^\]\n]*)\]\n))/u;
+const HOST_OPENING = new RegExp(`^\\[user asked\\]\\n${HOST_MESSAGE}[\\s\\S]*?(?: \\[\\.\\.\\.\\] |\\n\\n(?=\\[(?:user asked|tool calls, in order|assistant [^\\]\\n]*)\\]\\n))`, 'u');
 function sourceExcerpt(record) {
   const whole = String(record.interpretation?.sourceText ?? ''), total = Array.from(whole).length;
   if (total <= SOURCE_EXCERPT_CHARS) return null;
-  const text = whole.replace(HOST_OPENING, ''), source = Array.from(text);
   const anchors = [record.interpretation.statedReason, ...listOf(record.alternatives).map((alternative) => alternative?.reasonRejected), record.reason, record.text, record.chosen, record.solution, record.title];
-  const found = anchors.filter(given).map((anchor) => text.toLowerCase().indexOf(String(anchor).trim().toLowerCase())).find((index) => index >= 0) ?? -1;
+  const place = anchors.filter(given).map((anchor) => whole.toLowerCase().indexOf(String(anchor).trim().toLowerCase())).find((index) => index >= 0) ?? -1;
+  const opening = HOST_OPENING.exec(whole)?.[0].length ?? 0, skipped = place >= 0 && place < opening ? 0 : opening;
+  const text = whole.slice(skipped), source = Array.from(text), found = place < 0 ? -1 : place - skipped;
   // In characters, not UTF-16 units, so the window never splits one.
   const at = found < 0 ? -1 : Array.from(text.slice(0, found)).length;
   const startFor = (size) => (at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - size)));

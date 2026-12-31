@@ -63,6 +63,9 @@ export function cursorShape(cursor) {
 // to one space and trimmed, so a host joining blocks with other whitespace
 // still matches.
 export const matchKey = (text) => digest(text.replace(/\s+/g, ' ').trim());
+// What two statements are compared by when one may repeat the other: the same,
+// as a reader sees it, without the bold and link targets a report adds.
+export const statementKey = (text) => matchKey(text.replace(/\[([^\][]*)\]\([^\s()]*\)/g, '$1').replaceAll('**', ''));
 
 // The end of the file's last complete line (just past its last newline), or 0
 // when it has none: where a cursor is anchored, so it never starts inside a
