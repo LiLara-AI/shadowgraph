@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { readdir, readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,6 +28,39 @@ test('an old reclaim guard is never stolen on elapsed time', async (t) => {
   }), { code: 'storage_lock_timeout' });
   assert.equal(await readFile(lock, 'utf8'), 'dead-owner');
   assert.equal((await stat(`${lock}.reclaim`)).ino, identity.ino);
+});
+
+// A process killed between taking the guard and removing it must not close the
+// lock for good: on 2026-12-31 one such guard kept 512 captures waiting.
+for (const [name, guards] of [
+  ['a dead reclaimer', ['dead-reclaimer']],
+  ['a dead reclaimer of a dead reclaimer', ['dead-reclaimer', 'dead-second-reclaimer']],
+  ['an empty guard an earlier version left over an hour ago', ['']]
+]) test(`the lock is taken again after ${name}, even by a caller that does not wait`, async (t) => {
+  const directory = await scratchDirectory(t, 'shadowgraph orphan guard ');
+  const file = join(directory, 'state.json');
+  const lock = await fenceLockPath(file);
+  await writeFile(lock, 'dead-owner');
+  await utimes(lock, old, old);
+  let guard = lock;
+  for (const token of guards) {
+    guard += '.reclaim';
+    await writeFile(guard, token);
+    await utimes(guard, old, old);
+  }
+  assert.equal(await createDestinationFence(file, { ...options, lockTimeoutMs: 0 }).run(() => 'entered'), 'entered');
+  assert.deepEqual(await readdir(directory), []);
+});
+
+test('an empty guard an earlier version may still hold is left alone', async (t) => {
+  const directory = await scratchDirectory(t, 'shadowgraph fresh empty guard ');
+  const file = join(directory, 'state.json');
+  const lock = await fenceLockPath(file);
+  await writeFile(lock, 'dead-owner');
+  await utimes(lock, old, old);
+  await writeFile(`${lock}.reclaim`, '');
+  await assert.rejects(createDestinationFence(file, { ...options, lockTimeoutMs: 80 }).run(() => assert.fail('entered')), { code: 'storage_lock_timeout' });
+  assert.equal(await readFile(`${lock}.reclaim`, 'utf8'), '');
 });
 
 // Pausing the real file write exposes the open-before-token window. Atomic
@@ -106,13 +139,14 @@ test('release leaves a replacement token alone, including when the operation thr
   assert.equal(await readFile(lock, 'utf8'), `${process.pid}:replacement`);
 });
 
-test('stale-lock waiters serialize real updates without losing any write', { timeout: 30000 }, async (t) => {
+for (const orphan of [false, true]) test(`stale-lock waiters serialize real updates without losing any write${orphan ? ', past an orphan guard' : ''}`, { timeout: 30000 }, async (t) => {
   const directory = await scratchDirectory(t, 'shadowgraph stale update writers ');
   const file = join(directory, 'state.json');
   await writeFile(file, JSON.stringify({ schemaVersion: 7, revision: 0, records: [] }));
   const lock = await fenceLockPath(file);
   await writeFile(lock, 'dead-owner');
   await utimes(lock, old, old);
+  if (orphan) await writeFile(`${lock}.reclaim`, 'dead-reclaimer');
   let inside = 0, most = 0;
   await Promise.all(Array.from({ length: 16 }, async (_, index) => {
     const store = createJsonFileStore(file, options);

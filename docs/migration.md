@@ -39,13 +39,16 @@ not expect an earlier current-time write to rewrite future history.
 This reliability patch retains schema 7 and the existing host support limits.
 Stop all writers, hooks and workers before upgrading; do not mix runtime versions
 on one store. The fence now needs exclusive hard-link support on a local filesystem.
-An orphan `.lock.reclaim` guard fails closed and needs recovery with all writers
-stopped; see [locking and retry limits](../README.md#store-locking-and-retry-limits-0431).
+In 0.43.1 to 0.44.4 an orphan `.lock.reclaim` guard fails closed and needs recovery
+with all writers stopped; see [locking and retry limits](../README.md#store-locking-and-retry-limits-0431).
 Capture retry accounting uses stable event keys across drain rounds, including
 interleaved hooks. Pending input is replayed on a later hook under the same
 destination and existing admission/deletion rules.
 
 ### Recovering an orphan reclaim guard
+
+This applies to 0.43.1 to 0.44.4. Later versions reclaim a dead owner's guard
+themselves, and an empty guard one of those versions left once it is an hour old.
 
 When a stale store lock needs reclamation, a leftover guard causes bounded
 `storage_lock_timeout` refusals intentionally.
