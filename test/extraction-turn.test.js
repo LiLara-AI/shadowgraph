@@ -443,6 +443,27 @@ test('an excerpt opens with what the user asked for, in the same length', () => 
   assert.match(excerptOf('<my-element> renders twice; keep the Set dedupe.'), /asked: <my-element> renders twice; keep the Set dedupe\./);
 });
 
+// 2026-12-31 live: 27 of 102 records were quoted from just after a bold heading, which the line left out:
+// "I tried a prompt sentence for these" had stood under "Reworded repeats", and one under "What to avoid".
+test('a record quoted from after a bold heading is delivered with that heading before it', () => {
+  const lineOf = (sourceText, fields) => t1Line({ id: 'record_1', project: 'fixture', status: 'proposed', createdAt: START, ...fields, interpretation: { status: 'model_proposed', sourceExcerpt: true, sourceText } }).line;
+  const said = 'they no longer push out other lessons.', decision = { kind: 'decision', title: said, chosen: said };
+  for (const lead of ['- **Repeats go last:** ', '**Repeats go last**: ', 'One more. **Repeats go last.** ']) {
+    assert.match(lineOf(`[user asked]\nGo on. [...] ${lead}${said}`, decision), /; under the heading "Repeats go last"; Decision "they no longer push out/, lead);
+  }
+  assert.match(lineOf(`**What to avoid:** ${said}`, { kind: 'attempt', solution: said, result: 'r' }), /; under the heading "What to avoid"; Attempt /);
+  assert.match(lineOf(`**What to avoid:** ${said}`, { kind: 'memory', key: 'k', text: said }), /; under the heading "What to avoid"; Memory /);
+  // Only what stands directly before the statement, on its line, is its heading.
+  for (const source of [`**Repeats go last:** Yes. And ${said}`, `**Foo** then **${said}**`, `Do **not** ${said}`, `The activation is **not done yet.** ${said}`, `**Repeats go last**\n\nSome text.\n${said}`, `**${'x'.repeat(90)}:** ${said}`, said, 'The statement is not in the kept source.']) {
+    assert.doesNotMatch(lineOf(source, decision), /under the heading/, source);
+  }
+  // It takes only the room the record's own parts leave, and is named when there is none.
+  const tried = { id: 'record_1', kind: 'attempt', project: 'fixture', createdAt: START, solution: said, result: 'r'.repeat(200), reason: 'the quota is per tenant', causalClaim: { state: 'unknown' }, interpretation: { status: 'model_proposed', sourceExcerpt: true, sourceText: `**What to avoid ${'x'.repeat(60)}:** ${said}` } };
+  const cut = t1Line(tried);
+  assert.match(cut.line, /reason "the quota is per tenant"/);
+  assert.ok(cut.decisiveOmitted.includes('heading') && !cut.decisiveOmitted.includes('reason'), cut.decisiveOmitted.join());
+});
+
 // The case that reason points at was in the user's request, and the turn reader, never told what a
 // goal is for, gave none in any of 13 live decisions.
 test('the turn reader is asked for the goal a reason points at, and the goal is kept and delivered', () => {
