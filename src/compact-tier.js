@@ -6,7 +6,7 @@
 // where the record is the one a boundary-scoped public read returned.
 import { createHash } from 'node:crypto';
 import { effectiveFactExpirationBoundary, isValidIsoInstant } from './fact-validity.js';
-import { requestOf } from './hybrid-search.js';
+import { requestOf, HOST_MESSAGE } from './hybrid-search.js';
 import { negationsIn } from './verification.js';
 import { sourceUnavailable } from './internal/source-availability.js';
 
@@ -192,21 +192,25 @@ function reasonPart(record) {
 // record's reason, whose meaning is often in the words before it, or else its
 // own text (or its start when neither is found there), after the start of what
 // the user asked, which names what the record is about; null when the message
-// is short enough to carry whole.
+// is short enough to carry whole. A host's own message that opened the turn (a
+// background task's notice) is left out, unless the record's words are in it:
+// its tags and paths took the room.
 const SOURCE_EXCERPT_CHARS = 240, ASKED_CHARS = 80;
+const HOST_OPENING = new RegExp(`^\\[user asked\\]\\n${HOST_MESSAGE}[\\s\\S]*?(?: \\[\\.\\.\\.\\] |\\n\\n(?=\\[(?:user asked|tool calls, in order|assistant [^\\]\\n]*)\\]\\n))`, 'u');
 function sourceExcerpt(record) {
-  const text = String(record.interpretation?.sourceText ?? '');
-  const source = Array.from(text);
-  if (source.length <= SOURCE_EXCERPT_CHARS) return null;
+  const whole = String(record.interpretation?.sourceText ?? ''), total = Array.from(whole).length;
+  if (total <= SOURCE_EXCERPT_CHARS) return null;
   const anchors = [record.interpretation.statedReason, ...listOf(record.alternatives).map((alternative) => alternative?.reasonRejected), record.reason, record.text, record.chosen, record.solution, record.title];
-  const found = anchors.filter(given).map((anchor) => text.toLowerCase().indexOf(String(anchor).trim().toLowerCase())).find((index) => index >= 0) ?? -1;
+  const place = anchors.filter(given).map((anchor) => whole.toLowerCase().indexOf(String(anchor).trim().toLowerCase())).find((index) => index >= 0) ?? -1;
+  const opening = HOST_OPENING.exec(whole)?.[0].length ?? 0, skipped = place >= 0 && place < opening ? 0 : opening;
+  const text = whole.slice(skipped), source = Array.from(text), found = place < 0 ? -1 : place - skipped;
   // In characters, not UTF-16 units, so the window never splits one.
   const at = found < 0 ? -1 : Array.from(text.slice(0, found)).length;
   const startFor = (size) => (at < 0 ? 0 : Math.max(0, Math.min(at - 80, source.length - size)));
-  const request = Array.from(requestOf(record).trim()).slice(0, ASKED_CHARS), whole = startFor(SOURCE_EXCERPT_CHARS);
-  const asked = source.slice(whole, whole + SOURCE_EXCERPT_CHARS).join('').includes(request.join('')) ? [] : request;
+  const request = Array.from(requestOf(record).trim()).slice(0, ASKED_CHARS), first = startFor(SOURCE_EXCERPT_CHARS);
+  const asked = source.slice(first, first + SOURCE_EXCERPT_CHARS).join('').includes(request.join('')) ? [] : request;
   const start = startFor(SOURCE_EXCERPT_CHARS - asked.length), end = start + SOURCE_EXCERPT_CHARS - asked.length;
-  return { text: `${asked.length ? `asked: ${asked.join('')} ` : ''}${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: SOURCE_EXCERPT_CHARS, total: source.length };
+  return { text: `${asked.length ? `asked: ${asked.join('')} ` : ''}${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: Math.min(SOURCE_EXCERPT_CHARS, source.length), total };
 }
 
 // Every decisive part of a record's line, in the order the line carries them:

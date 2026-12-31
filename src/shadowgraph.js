@@ -30,7 +30,7 @@ import { withoutSourceCopies } from './internal/source-availability.js';
 import { assertSourceRemovalSafe } from './internal/source-deletion.js';
 import { SELF_SIGNALS, stripDeliveredBlocks } from './internal/capture-source.js';
 import { CAPTURE_COLLECTIONS, CAPTURE_CONTENT, CAPTURE_ENTRY_TYPES, CAPTURE_EVENT_IDENTITY, CAPTURE_IMPORT_TYPE, CAPTURE_KIND, CAPTURE_SESSIONS, CAPTURE_TRANSITIONS, captureCollectionIssue, captureEntryReachedBy, captureEventIssue, captureItemIssue, captureObservationIssue, CAPTURE_LIMIT_EVENT, CAPTURE_REFUSED_EVENT, OTHER_OWNER } from './internal/capture.js';
-import { TRANSCRIPT_ANCHOR_BYTES, TRANSCRIPT_GAP_REASONS, TRANSCRIPT_TRIGGERS, cursorBlock, cursorShape, digest, lastLineEnd, matchKey, transcriptEntry, transcriptLines } from './internal/transcript.js';
+import { TRANSCRIPT_ANCHOR_BYTES, TRANSCRIPT_GAP_REASONS, TRANSCRIPT_TRIGGERS, cursorBlock, cursorShape, digest, lastLineEnd, matchKey, statementKey, transcriptEntry, transcriptLines } from './internal/transcript.js';
 import { CREDENTIAL_WITHHELD, captureWithheld, redactText, redactValue, withholdFlagged } from './internal/redaction.js';
 import { provenToolInputSplit } from './internal/tool-material.js';
 import { RAW_EXPIRED, RAW_RETENTION_DAYS, captureRawExpired, effectiveCaptureExpiry, hasCaptureRetentionState } from './internal/capture-retention.js';
@@ -2291,10 +2291,10 @@ export function createShadowGraph(options = {}) {
   function repeatedRecord(item, proposed) {
     const said = statementOf(proposed.values), { owns } = captureOwner(item);
     if (item.source.role !== 'assistant' || typeof said !== 'string') return undefined;
-    const key = matchKey(said);
+    const key = statementKey(said);
     return [...records.values()].find(record => owns(record) && record.captureRef !== item.id && !record.memoryDependencies?.length
       && !['superseded', 'invalidated', 'archived', 'abandoned', 'stale'].includes(record.status)
-      && compareInstants(record.createdAt, item.observedAt) < 0 && typeof statementOf(record) === 'string' && matchKey(statementOf(record)) === key);
+      && compareInstants(record.createdAt, item.observedAt) < 0 && typeof statementOf(record) === 'string' && statementKey(statementOf(record)) === key);
   }
 
   // Only the fenced worker calls this with locally verified fields. Canonical

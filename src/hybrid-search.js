@@ -205,12 +205,14 @@ function primitives(value, output = []) {
 }
 
 // The user's request often names what a record is about when the answer it was
-// quoted from does not. A host's own message (its tag has a hyphen) is no request,
-// and neither is what the desktop app puts before the task of a session it starts
+// quoted from does not. A host's own message is no request, and neither is what
+// the desktop app puts before the task of a session it starts
 // (earlier records may have kept only a part of that).
 export const APP_PREAMBLE = /^Background \(from the session[^\n]*\n[\s\S]*?\n\nTask:\n/u;
+export const HOST_MESSAGE = '\\s*<(?:agent-message|cross-session-message|task-notification|side-sessions-event|ci-monitor-event|system-reminder|teammate-message|command-[a-z]+|local-command-[a-z]+)[\\s>]';
+const hostMessage = new RegExp(`^${HOST_MESSAGE}`, 'u');
 export const requestOf = (record) => String(record.interpretation?.sourceText ?? '').split(/ \[\.\.\.\] |\n\n\[(?:tool calls, in order|assistant [^\]\n]*)\]\n/u, 1)[0]
-  .split(/(?:^|\n\n)\[user asked\]\n/u).slice(1).filter((asked) => !/^\s*<[a-z]+-/u.test(asked)).join(' ').replace(APP_PREAMBLE, '').replace(/^Background \(from the session[\s\S]*$/u, '');
+  .split(/(?:^|\n\n)\[user asked\]\n/u).slice(1).filter((asked) => !hostMessage.test(asked)).join(' ').replace(APP_PREAMBLE, '').replace(/^Background \(from the session[\s\S]*$/u, '');
 // The words most requests and replies share name no topic: with them, "write a
 // poem" found every record of a turn that was asked to write something.
 // shortcut: English only, add other languages' request words when they bring noise.
