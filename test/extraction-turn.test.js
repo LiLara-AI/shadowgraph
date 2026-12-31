@@ -412,6 +412,20 @@ test('a delivered record\'s source excerpt is the text around its reason, whiche
   for (const record of [decision, { ...decision, interpretation: { statedReason: 'words the source does not hold' } }]) assert.ok(excerptOf(record).includes(picked));
 });
 
+// 2026-12-31 live: a session was given the decision made for `chunkParagraphs` and could not say it was that one.
+test('an excerpt opens with what the user asked for, in the same length', () => {
+  const picked = 'I chose the regular expression.', why = 'the loop is twice as long.', task = 'Write chunkParagraphs(text, max) for a text message service.';
+  const excerptOf = asked => t1Parts({ id: 'decision_1', kind: 'decision', project: 'fixture', status: 'proposed', createdAt: START, title: picked, chosen: picked,
+    interpretation: { status: 'model_proposed', sourceExcerpt: true, statedReason: why, sourceText: `[user asked]\n${asked} [...] ${picked} ${'It was timed on random text. '.repeat(12)}${why} ${'Both agree. '.repeat(20)}` } }).find(part => part.name === 'sourceContext').text;
+  for (const asked of [task, `Background (from the session that started this one):\nA small task.\n\nTask:\n${task}`]) {
+    assert.match(excerptOf(asked), /^source context excerpt "asked: Write chunkParagraphs\(text, max\) for a text message service\. \.\.\./);
+    assert.ok(excerptOf(asked).includes(why)); assert.match(excerptOf(asked), /\(240 of \d+ characters/);
+  }
+  assert.ok(excerptOf(`${task} ${'More detail. '.repeat(20)}`).includes(why));
+  // A host's own message is not what the user asked.
+  assert.doesNotMatch(excerptOf('<task-notification>chunkParagraphs is done</task-notification>'), /asked: /);
+});
+
 // The case that reason points at was in the user's request, and the turn reader, never told what a
 // goal is for, gave none in any of 13 live decisions.
 test('the turn reader is asked for the goal a reason points at, and the goal is kept and delivered', () => {

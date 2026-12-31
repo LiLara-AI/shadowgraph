@@ -2432,7 +2432,7 @@ export function createShadowGraph(options = {}) {
     assertJournalCapacity(1); captures.set(item.id, next);
     appendJournal({ type: 'extraction.completed', entityKind: CAPTURE_KIND, entityId: item.id, project: item.project, payload: next });
     // The session's conversation captures, read again at completion: one recorded since the claim can pass the ceiling.
-    if (input.journalCeiling !== undefined && sessionConversationCaptures(journal, item) > input.journalCeiling) throw Object.assign(new Error('session_journal'), { code: 'session_journal' });
+    if (input.journalCeiling !== undefined && sessionConversationCaptures(journal, item, at) > input.journalCeiling) throw Object.assign(new Error('session_journal'), { code: 'session_journal' });
     return { status: 'committed', produced: producedRecordIds.length, unsupported: input.prepared.unsupported.length };
   }
 

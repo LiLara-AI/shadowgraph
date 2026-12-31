@@ -146,7 +146,7 @@ export async function claimCapture(options) {
       const session = JSON.stringify([item.originId, item.source.sessionId]);
       if (sessions.has(session)) continue; sessions.add(session);
       // A session over its ceiling is passed over, its items left pending; other sessions go on (owner decision D3).
-      const conversation = sessionConversationCaptures(live.journal, item);
+      const conversation = sessionConversationCaptures(live.journal, item, at);
       if (options.journalCeiling !== undefined && conversation > options.journalCeiling) { overCeiling = true; continue; }
       if (item.state === 'processing' && Date.parse(item.lease?.leaseExpiresAt) > Date.parse(at)) continue;
       const { text, turn } = source;

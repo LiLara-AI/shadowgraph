@@ -621,19 +621,30 @@ for (const type of ['json', 'sqlite']) {
     assert.equal(captures(data).find(x => x.source.sessionId === 'third-session').state, 'extracted');
     assert.equal(captures(data).filter(x => x.state === 'pending').length, 1);
   });
+  // 2026-12-31 live: the owner's main session had used its 128 sends and was never read again.
+  test(`drain ${type}: a session at its ceiling is read again once its sends are a day old`, skip, async t => {
+    const f = await setup(t, type, 5, { journalEntriesPerSession: 2 }); let calls = 0;
+    const drain = () => runExtractionDrain({ ...f.options, executor: { extract: async () => { calls++; return f.response; } } });
+    for (const [at, passedOver, sent] of [[START, 'session_journal', 2], ['2026-10-01T23:59:59.000Z', 'session_journal', 2], ['2026-10-02T00:00:00.000Z', 'session_journal', 4], ['2026-10-03T00:00:00.000Z', undefined, 5]]) {
+      f.clock(at); const out = await drain();
+      assert.deepEqual([out.status, out.passedOver, calls], ['idle', passedOver, sent], at);
+    }
+    assert.ok(captures(await f.read()).every(x => x.state === 'extracted'));
+    assert.ok(!workerErrors(await f.read()).some(x => x.reason === 'session_journal'));
+  });
   test(`drain ${type}: the session ceiling counts conversation captures, not tool calls or journal entries`, skip, async t => {
     const f = await setup(t, type, 2, { journalEntriesPerSession: 2 });
     await addCaptures(f, Array.from({ length: 5 }, (_, i) => ({ event: i % 2 ? 'PostToolUseFailure' : 'PostToolUse' })));
     let data = await f.read();
     // Before any send only the item about to be sent counts.
-    assert.equal(sessionConversationCaptures(data.journal, captures(data)[0]), 1);
+    assert.equal(sessionConversationCaptures(data.journal, captures(data)[0], START), 1);
     let calls = 0;
     const out = await runExtractionDrain({ ...f.options, executor: { extract: async () => { calls++; return f.response; } } });
     assert.deepEqual([out.status, out.completed, calls], ['idle', 2, 2]);
     data = await f.read();
     assert.ok(captures(data).every(x => x.state === 'extracted'));
     assert.ok(data.journal.length > 2, 'the session holds far more journal entries than its ceiling');
-    assert.equal(sessionConversationCaptures(data.journal, captures(data)[0]), 2);
+    assert.equal(sessionConversationCaptures(data.journal, captures(data)[0], START), 2);
   });
 }
 
