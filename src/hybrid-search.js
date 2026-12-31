@@ -205,12 +205,13 @@ function primitives(value, output = []) {
 }
 
 // The user's request often names what a record is about when the answer it was
-// quoted from does not. A host's own message (it opens with a tag) is no request,
-// and the words most requests share name no topic: with them, "write a poem"
-// found every record of a turn that was asked to write something.
+// quoted from does not. A host's own message (its tag has a hyphen) is no request,
+// and the words most requests and replies share name no topic: with them, "write
+// a poem" found every record of a turn that was asked to write something.
 // shortcut: English only, add other languages' request words when they bring noise.
-const REQUEST_WORDS = /\b(?:add|answer|ask|build|change|check|choose|code|compare|continue|create|explain|find|fix|function|give|go|help|keep|look|make|need|please|run|show|start|tell|test|thanks|try|update|use|want|work|write)\b/giu;
-const requestOf = (record) => /^\[user asked\]\n(?!<)([\s\S]*?)(?: \[\.\.\.\] |\n\n\[|$)/u.exec(record.interpretation?.sourceText ?? '')?.[1].replace(REQUEST_WORDS, ' ');
+const REQUEST_WORDS = /\b(?:add|answer|ask|build|change|check|choose|code|commit|compare|continue|create|done|explain|file|find|first|fix|function|get|give|go|good|great|hello|help|hi|keep|last|let|like|look|make|need|new|next|ok|okay|one|please|push|read|run|show|start|sure|tell|test|thank|thing|time|try|update|use|want|way|work|write|yes)s?\b/giu;
+const requestOf = (record) => String(record.interpretation?.sourceText ?? '').split(/ \[\.\.\.\] |\n\n\[(?:tool calls, in order|assistant [^\]\n]*)\]\n/u, 1)[0]
+  .split(/(?:^|\n\n)\[user asked\]\n/u).slice(1).filter((asked) => !/^\s*<[a-z]+-/u.test(asked)).join(' ').replace(REQUEST_WORDS, ' ');
 const searchableText = (record) => [ownText(record), record.interpretation?.statedReason, requestOf(record)].join(' ');
 
 function ownText(record) {

@@ -452,8 +452,13 @@ test('a decision is found by what the user asked for and by its stated reason, n
   assert.equal(found('add trimming to uniqueLines', 'Write uniqueLines(lines) for a log.', why), true);
   assert.equal(found('does sorting matter here?', 'Write it.', why), true);
   assert.equal(found('add trimming to uniqueLines', '<task-notification>uniqueLines finished</task-notification>', why), false);
-  // Words most requests share name no topic.
-  assert.equal(found('write a haiku', 'Write uniqueLines(lines) for a log.', why), false);
+  // Words most requests and replies share name no topic.
+  for (const [query, asked] of [['write a haiku', 'Write uniqueLines(lines) for a log.'], ['yes do it', 'yes, do it'], ['ok now the next one', 'ok now do the next one'],
+    ['can you read the file', 'read the file'], ['fix the tests', 'run the tests'], ['good, continue', 'good, continue'], ['commit and push', 'commit it']]) assert.equal(found(query, asked, why), false, query);
+  // Every request of the turn is searched, whole.
+  for (const asked of ['My log shows:\n\n[ERROR] bad\n\nFix uniqueLines.', 'Start on the parser.\n\n[user asked]\nNow uniqueLines too.',
+    '<task-notification>x</task-notification>\n\n[user asked]\nFix uniqueLines.', '<textarea> repeats lines, use uniqueLines']) assert.equal(found('add trimming to uniqueLines', asked, why), true, asked);
+  assert.equal(found('restart the scheduler', 'Write it.\n\n[tool calls, in order]\n1. Bash: scheduler', why), false);
   // The rest of the kept excerpt is delivered beside the record; it does not say what the record is about.
   assert.equal(found('restart the scheduler', 'Write uniqueLines(lines) for a log.', why), false);
 });
