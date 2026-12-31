@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A record quoted from directly after a bold heading is delivered with that heading: "they no longer push out other lessons" now comes `under the heading "Repeats go last"`, and a statement under "What to avoid" says so. Stored records gain it too, where their excerpt kept the heading.
 - The source excerpt beside a record learned from a turn that a host's own message started (a finished background task) no longer spends its 240 characters on that message's tags and file paths. A request that opens with a tag of the user's own (`<my-element> renders twice`) counts as the user's.
 - A record that repeats another delivered record word for word is now delivered last, unless it gives the reason the other lacks. Bold and link targets no longer hide a repeat. The newest came first, so when a session quoted earlier decisions, the quotes took the place of other lessons: two of four records at one session start.
 - A long session keeps being learned from. Its ceiling of 128 conversation captures sent to the model counted over its whole life, so a session worked in for days was not read again once it got there. It now counts the last 24 hours. The ceiling of twelve calls an hour across all sessions is unchanged.

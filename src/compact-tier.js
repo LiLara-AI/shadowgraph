@@ -213,6 +213,14 @@ function sourceExcerpt(record) {
   return { text: `${asked.length ? `asked: ${asked.join('')} ` : ''}${start > 0 ? '...' : ''}${source.slice(start, end).join('')}${end < source.length ? '...' : ''}`, shown: Math.min(SOURCE_EXCERPT_CHARS, source.length), total };
 }
 
+// The bold heading a report put directly before the record's statement, or
+// null: it often names what "they" are, or says the statement is what to avoid.
+function headingOf(record) {
+  const source = String(record.interpretation?.sourceText ?? ''), said = record.chosen ?? record.solution ?? record.text;
+  const at = given(said) ? source.toLowerCase().indexOf(String(said).trim().toLowerCase()) : -1;
+  return at < 0 ? null : /\*\*(?=\S)([^*\n]{1,80}?)(?<=\S)[:.]?\*\*:?[ \t]*$/u.exec(source.slice(Math.max(0, at - 100), at))?.[1] ?? null;
+}
+
 // Every decisive part of a record's line, in the order the line carries them:
 // [{ name, text }]. Each is rendered whole and is never cut. The record is the
 // one t1Inputs gives, so a link outside the boundary is never rendered.
@@ -223,6 +231,8 @@ export function t1Parts(record) {
   if (record.correction?.status === 'model_proposed') add('correction', `Model-proposed correction relationship, not independently verified${record.correction.applied === false ? `; this later message corrects ${show(record.correction.recordId)}, which nothing closed automatically, so it is still marked current` : ''}; source statement ${show(record.correction.statement)}`);
   const interpreted = record.interpretation?.status === 'model_proposed';
   if (interpreted) add('interpretation', 'Model-proposed field interpretation, not verified facts; full source context is required before acting');
+  const heading = interpreted ? headingOf(record) : null;
+  if (heading) add('heading', `under the heading ${show(heading)}`);
   if (sourceUnavailable(record)) add('sourceAvailability', 'cited source unavailable; recorded verification retained');
   if (record.kind === 'decision') {
     add('title', `Decision ${show(record.title)}`);
