@@ -628,14 +628,25 @@ test('a mark outlives its correcting record when that one is replaced, and goes 
   Object.assign(data.records.find(record => record.id === second.id), { status: 'abandoned', supersededBy: null });
   assert.equal(correctorsOf(data, first.id), undefined);
 });
+test('an empty statement, or an answer given twice, does not cost the turn its records', () => {
+  const item = { id: 'capture_extra', observedAt: START, source: { role: 'assistant' } }, correctionCandidates = [{ recordId: 'a', priorChosen: 'Retries stop after three attempts.', expectedHash: 'x' }];
+  const earlier = Array.from({ length: 13 }, () => ({ recordId: 'a', now: 'not_touched', statement: '' })).concat({ recordId: 'a', now: 'changed', statement: '' });
+  const { records } = prepareExtraction(item, '[user asked]\nGo on.\n\n[assistant reported at the end of the turn]\nThe parser skips empty rows.',
+    { earlier, records: [{ kind: 'memory', fields: fields(item.id, [['text', 'The parser skips empty rows.']]) }] }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates });
+  assert.deepEqual(records.map(({ values, correction }) => [values.text, correction]), [['The parser skips empty rows.', undefined]]);
+});
 test('a part of a sentence stands for its whole sentence when it shows a change', () => {
   const item = { id: 'capture_part', observedAt: START, source: { role: 'assistant' } }, correctionCandidates = [{ recordId: 'a', priorChosen: 'Retries stop after three attempts.', expectedHash: 'x' }];
   const linked = (line, statement) => prepareExtraction(item, `[user asked]\nGo on.\n\n[assistant reported at the end of the turn]\nAll done.\n${line}\nThe docs follow.`,
     { records: [], earlier: [{ recordId: 'a', now: 'changed', statement }] }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates }).records.map(({ values, correction }) => [values.text, correction.recordId, correction.statement]);
   const said = 'they now get five attempts before they are marked failed.';
   // The label before it negates something, so the part alone is no whole statement.
-  assert.deepEqual(linked(`- **Jobs that fail:** ${said}`, said), [[`**Jobs that fail:** ${said}`, 'a', said]]);
-  assert.deepEqual(linked('We checked. After the change, jobs get five attempts, not three. Good.', 'jobs get five attempts'), [['After the change, jobs get five attempts, not three.', 'a', 'jobs get five attempts']]);
+  assert.deepEqual(linked(`- **Jobs that fail:** ${said}`, said), [[`**Jobs that fail:** ${said}`, 'a', `**Jobs that fail:** ${said}`]]);
+  assert.deepEqual(linked('We checked. After the change, jobs get five attempts, not three. Good.', 'jobs get five attempts'), [['After the change, jobs get five attempts, not three.', 'a', 'After the change, jobs get five attempts, not three.']]);
+  // Left out when the sentence is not sure to be the one meant, or to say what it says.
+  for (const [line, part] of [['The docs say five attempts are planned. Jobs now get five attempts.', 'five attempts'], ['Jobs get five now.', 'five now'],
+    ['We did not adopt the idea that, e.g. jobs get five attempts now.', 'jobs get five attempts'], [`${'x, '.repeat(300)}jobs get five attempts`, 'jobs get five attempts'],
+    ['[tool 7] Bash ok: grep -r "jobs get five attempts" notes', 'jobs get five attempts']]) assert.deepEqual(linked(line, part), [], line.slice(0, 60));
 });
 test('one sentence that ends two records is kept once and marks both', () => {
   const both = 'One parser replaces both the filter step and the split step.', item = { id: 'capture_both', observedAt: START, source: { role: 'assistant' } };
