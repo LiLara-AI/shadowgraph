@@ -86,8 +86,13 @@ const MAX_TURN_CANDIDATES = { decision: 8, memory: 4 }, TURN_CANDIDATE_CHARS = 6
 function candidatesFor(graph, live, item, text, options, turn) {
   if (!quotedRecipe(options.provider, options.recipe) || (item.source?.role !== 'user' && !turn)) return [];
   const sameSetup = source => !options.extractionBinding || sameExtractionBinding(source.observation?.extractionBinding, options.extractionBinding);
-  const found = graph.context({ project: item.project, query: text, limit: turn ? MAX_PAGE_LIMIT : CANDIDATE_READ, compact: false }).relevant.items.flatMap(({ record, correctedBy }) => {
-    const source = live.records.find(value => value.id === record?.captureRef), original = live.records.find(value => value.id === record?.id);
+  const asked = new Set();
+  const found = graph.context({ project: item.project, query: text, limit: turn ? MAX_PAGE_LIMIT : CANDIDATE_READ, compact: false }).relevant.items.flatMap(({ record: matched, correctedBy }) => {
+    // A repeat in other words is asked about as the record it repeats, once: what changes that one marks both.
+    const original = live.records.find(value => value.id === (matched?.interpretation?.repeats ?? matched?.id)), record = matched?.interpretation?.repeats ? original : matched;
+    const source = live.records.find(value => value.id === record?.captureRef);
+    if (asked.has(record?.id)) return [];
+    asked.add(record?.id);
     // A sentence the model selected from a message is no decision kept verbatim.
     const prior = record?.kind === 'decision' ? record.chosen : record?.kind === 'memory' && record.status === 'active' && (turn || !record.interpretation) ? record.text : null;
     if (typeof prior !== 'string' || !prior || !original || !source || record.memoryDependencies?.length || ['superseded', 'archived', 'abandoned', 'stale'].includes(record.status)) return [];

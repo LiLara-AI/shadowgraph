@@ -30,7 +30,7 @@ import { withoutSourceCopies } from './internal/source-availability.js';
 import { assertSourceRemovalSafe } from './internal/source-deletion.js';
 import { SELF_SIGNALS, stripDeliveredBlocks } from './internal/capture-source.js';
 import { CAPTURE_COLLECTIONS, CAPTURE_CONTENT, CAPTURE_ENTRY_TYPES, CAPTURE_EVENT_IDENTITY, CAPTURE_IMPORT_TYPE, CAPTURE_KIND, CAPTURE_SESSIONS, CAPTURE_TRANSITIONS, captureCollectionIssue, captureEntryReachedBy, captureEventIssue, captureItemIssue, captureObservationIssue, CAPTURE_LIMIT_EVENT, CAPTURE_REFUSED_EVENT, OTHER_OWNER } from './internal/capture.js';
-import { TRANSCRIPT_ANCHOR_BYTES, TRANSCRIPT_GAP_REASONS, TRANSCRIPT_TRIGGERS, cursorBlock, cursorShape, digest, lastLineEnd, matchKey, statementKey, transcriptEntry, transcriptLines } from './internal/transcript.js';
+import { TRANSCRIPT_ANCHOR_BYTES, TRANSCRIPT_GAP_REASONS, TRANSCRIPT_TRIGGERS, cursorBlock, cursorShape, digest, lastLineEnd, matchKey, repeatsRecord, statementKey, transcriptEntry, transcriptLines } from './internal/transcript.js';
 import { CREDENTIAL_WITHHELD, captureWithheld, redactText, redactValue, withholdFlagged } from './internal/redaction.js';
 import { provenToolInputSplit } from './internal/tool-material.js';
 import { UNEXTRACTED_STATES, captureBacklog, captureMissed, captureNotes } from './internal/capture-notes.js';
@@ -2277,7 +2277,7 @@ export function createShadowGraph(options = {}) {
   // or undefined. Delivery writes nothing, so on Claude Code nothing says which
   // records a session was shown; that a turn received some proves no repeat
   // either. The record's own statement, held before the turn's report, does.
-  // shortcut: a paraphrase is not recognised; that needs the turn reader's judgement.
+  // One in other words is the turn reader's judgement (rewordedRepeat).
   const statementOf = value => value.chosen ?? value.text;
   function repeatedRecord(item, proposed) {
     const said = statementOf(proposed.values), { owns } = captureOwner(item);
@@ -2287,6 +2287,14 @@ export function createShadowGraph(options = {}) {
     return [...records.values()].find(record => owns(record) && !corrections(record.id).correctedBy && record.captureRef !== item.id && !record.memoryDependencies?.length
       && !['superseded', 'invalidated', 'archived', 'abandoned', 'stale'].includes(record.status)
       && compareInstants(record.createdAt, item.observedAt) < 0 && typeof statementOf(record) === 'string' && statementKey(statementOf(record)) === key);
+  }
+
+  // The earlier record the turn reader says a decision or memory only says again in
+  // other words: one it was offered, still current and unchanged since.
+  function rewordedRepeat(item, proposed, promptVersion) {
+    const old = promptVersion === TURN_PROMPT_VERSION && proposed.repeats ? records.get(proposed.repeats.recordId) : undefined;
+    return old && captureOwner(item).owns(old) && (old.kind === 'memory' ? old.status === 'active' : old.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(old.status))
+      && createHash('sha256').update(JSON.stringify(old)).digest('hex') === proposed.repeats.expectedHash ? old : undefined;
   }
 
   // Only the fenced worker calls this with locally verified fields. Canonical
@@ -2328,7 +2336,9 @@ export function createShadowGraph(options = {}) {
       }
       // Codex's wrapper names what it delivered with each capture; Claude Code's hooks cannot.
       const repeated = input.receipt.provider === 'codex' ? undefined : repeatedRecord(item, proposed);
-      const memoryDependencies = item.observation?.memoryDependencies ?? (repeated ? [repeated.id] : []);
+      const reworded = repeated || input.receipt.provider === 'codex' ? undefined : rewordedRepeat(item, proposed, input.receipt.promptVersion);
+      const original = repeated ?? reworded;
+      const memoryDependencies = item.observation?.memoryDependencies ?? (original ? [original.id] : []);
       const sourceClass = item.source.role === 'tool' ? 'tool_observed' : 'agent_claimed';
       const args = { ...proposed.values, project: item.project, originId: item.originId, sourceClass,
         observedAt: item.observedAt, sessionId: item.source.sessionId,
@@ -2347,7 +2357,7 @@ export function createShadowGraph(options = {}) {
         fields.memoryDependencies = clone(memoryDependencies);
         fields.evidenceIndependence = 'derived_from_delivered_memory';
       }
-      if (proposed.interpretation) fields.interpretation = clone(proposed.interpretation);
+      if (proposed.interpretation) fields.interpretation = { ...clone(proposed.interpretation), ...(reworded ? { repeats: reworded.id } : {}) };
       const correction = proposed.correction, previousDecision = correction && records.get(correction.recordId);
       // A user's decision the claim checks could not structure is kept as the
       // user's own message, verbatim, as a memory (extraction-output.js). A
@@ -6424,7 +6434,12 @@ export function createShadowGraph(options = {}) {
         if (known.length) correctedBy.set(target, [...new Set([...(correctedBy.get(target) ?? []), ...known])].sort());
       }
     }
-    return (id) => (correctedBy.has(id) ? { correctedBy: correctedBy.get(id) } : {});
+    // What corrects a record corrects what said it again before: the repeat itself is never asked about.
+    const corrected = (id) => {
+      const record = records.get(id), original = record && !correctedBy.has(id) ? (record.memoryDependencies ?? []).find((of) => correctedBy.has(of) && repeatsRecord(record, records.get(of))) : undefined;
+      return original ? correctedBy.get(original).filter((by) => by !== id && compareInstants(records.get(by).createdAt, record.createdAt) > 0) : correctedBy.get(id) ?? [];
+    };
+    return (id) => { const by = corrected(id); return by.length ? { correctedBy: by } : {}; };
   }
 
   // The handle scope a line carries: the read's project and grant, and its

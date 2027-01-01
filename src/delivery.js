@@ -25,7 +25,7 @@ import { attachDeletionView, DELETION_PENDING_UNSUPPORTED, DELETION_VIEW, readUn
 import { fenceLockPath } from './revision-store.js';
 import { flaggedText, jsonLiterals, redactText, redactValue } from './internal/redaction.js';
 import { captureNotes } from './internal/capture-notes.js';
-import { statementKey } from './internal/transcript.js';
+import { repeatsRecord } from './internal/transcript.js';
 
 export { DELIVERY_CAP_BYTES, DELIVERY_FRAME, redactText, redactValue };
 const PROCESSING = 'processing: {"capture":"not_active","extraction":"not_active"}';
@@ -368,16 +368,13 @@ function correctionsAfter(items) {
   return [...ordered];
 }
 
-// A record that repeats, word for word, another one delivered with it says
-// nothing new, so it takes room only when everything else has had its turn.
-// The statement is compared too: Codex names every record it delivered, also
-// beside what is new. A repeat that gives the reason its original lacks is no
-// mere repeat.
+// A record that only repeats another one delivered with it says nothing new, so
+// it takes room only when everything else has had its turn. A repeat that gives
+// the reason its original lacks is no mere repeat.
 function repeatsLast(items, records) {
-  const said = (id) => { const record = records.get(id), text = record?.chosen ?? record?.text; return typeof text === 'string' ? statementKey(text) : null; };
   const explained = (id) => Boolean(records.get(id)?.interpretation?.statedReason) || (records.get(id)?.alternatives ?? []).length > 0;
   const listed = new Set(items.map(idOf));
-  const repeat = (item) => { const own = said(idOf(item)); return own !== null && (records.get(idOf(item)).memoryDependencies ?? []).some((id) => listed.has(id) && said(id) === own && (explained(id) || !explained(idOf(item)))); };
+  const repeat = (item) => { const record = records.get(idOf(item)); return (record?.memoryDependencies ?? []).some((id) => listed.has(id) && repeatsRecord(record, records.get(id)) && (explained(id) || !explained(record.id))); };
   return [...items.filter((item) => !repeat(item)), ...items.filter(repeat)];
 }
 

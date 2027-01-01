@@ -339,15 +339,18 @@ test('a record that repeats another delivered record comes after everything else
     add('repeat', 'invoice export uses  the **streaming** [writer](https://example.invalid/1)');
     add('fresh', 'invoice dates stay in UTC');
     add('explained', 'invoice totals are rounded once');
+    add('reworded', 'exports of invoices stream their rows');
   }, { now: () => new Date(clock += 60_000).toISOString() });
   const payload = JSON.parse(readFileSync(file, 'utf8'));
   // Claude Code names the record repeated; Codex names all it delivered, whatever the new record says.
   for (const name of ['repeat', 'fresh']) Object.assign(payload.records.find((record) => record.id === ids[name]), { memoryDependencies: [ids.original], evidenceIndependence: 'derived_from_delivered_memory' });
+  // A repeat in other words, as the turn reader judged it.
+  Object.assign(payload.records.find((record) => record.id === ids.reworded), { memoryDependencies: [ids.original], evidenceIndependence: 'derived_from_delivered_memory', interpretation: { status: 'model_proposed', sourceText: 'exports of invoices stream their rows', repeats: ids.original } });
   // A repeat that adds the reason its original lacks is worth its place.
   Object.assign(payload.records.find((record) => record.id === ids.explained), { memoryDependencies: [ids.older], evidenceIndependence: 'derived_from_delivered_memory', interpretation: { status: 'model_proposed', sourceText: 'rounding twice lost a cent', statedReason: 'rounding twice lost a cent' } });
   await writeFile(file, JSON.stringify(payload));
   const order = async (stdin) => parsed(await run([], { cwd, stdin, env: { SHADOWGRAPH_FILE: file } })).items.map((item) => Object.keys(ids).find((name) => ids[name] === idOf(item)));
-  assert.deepEqual(await order(hook('SessionStart')), ['explained', 'fresh', 'older', 'original', 'repeat']);
+  assert.deepEqual(await order(hook('SessionStart')), ['explained', 'fresh', 'older', 'original', 'reworded', 'repeat']);
   const prompted = await order(hook('UserPromptSubmit', 'Which writer does the invoice export use for dates and totals?'));
   assert.deepEqual([prompted.length, prompted.at(-1)], [5, 'repeat']);
 });

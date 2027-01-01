@@ -232,7 +232,7 @@ export const MODEL_PROPOSED = 'Model-proposed field interpretation, not verified
 export function t1Parts(record, { notice = true } = {}) {
   const parts = [];
   const add = (name, text) => parts.push({ name, text });
-  if (record.evidenceIndependence === 'derived_from_delivered_memory') add('evidenceIndependence', 'Derived from delivered memory; not independent corroboration');
+  if (record.evidenceIndependence === 'derived_from_delivered_memory') add('evidenceIndependence', record.interpretation?.repeats ? `Model-proposed repeat of ${show(record.interpretation.repeats)} in other words; not independent corroboration` : 'Derived from delivered memory; not independent corroboration');
   if (record.correction?.status === 'model_proposed') add('correction', `Model-proposed correction relationship, not independently verified${record.correction.applied === false ? `; this later message corrects ${[record.correction.recordId, ...listOf(record.correction.alsoCorrects)].map(show).join(', ')}, which nothing closed automatically, so it is still marked current` : ''}; source statement ${show(record.correction.statement)}`);
   const interpreted = record.interpretation?.status === 'model_proposed';
   if (interpreted && notice) add('interpretation', MODEL_PROPOSED);

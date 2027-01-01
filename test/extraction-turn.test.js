@@ -667,6 +667,56 @@ test('a choice said again after it was corrected is a new record, not a repeat o
   const again = (await f.read()).records.find(record => record.captureRef === claim.id);
   assert.deepEqual([again.chosen, again.memoryDependencies], [chosen, undefined]);
 });
+// One later turn read with the output given; the store after it and what it made.
+async function laterTurn(f, session, at, said, output) {
+  f.clock(at);
+  await f.change(graph => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: said, admission, source: { event: 'Stop', sessionId: session, role: 'assistant' } }));
+  const claim = await claimCapture(f.options);
+  const { records, earlier } = output(claim);
+  assert.equal((await commitCapture(f.options, claim, { status: 'success', value: { records: records.map(({ list, kind = 'decision', ...more }) => ({ kind, fields: fields(claim.id, list), ...more })), ...(earlier ? { earlier } : {}) }, receipt: { invocationStarted: true, model: claim.model } })).status, 'committed');
+  const data = await f.read();
+  return { claim, data, made: data.records.filter(record => record.captureRef === claim.id) };
+}
+const reworded = 'Empty CSV fields survive because the filter step is gone.';
+test('a decision said again in other words is marked as a repeat of the one it repeats, and is corrected with it', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  const first = (await f.read()).records.find(record => record.kind === 'decision');
+  const fresh = 'The CSV import filter step now has a test for empty fields.';
+  const again = await laterTurn(f, 'session-2', '2026-12-11T11:00:00.000Z', `${reworded} ${fresh}`, () => ({ records: [{ list: [['chosen', reworded]], repeats: first.id }, { list: [['chosen', fresh]] }] }));
+  const [repeat, own] = again.made;
+  assert.deepEqual([repeat.chosen, repeat.memoryDependencies, repeat.evidenceIndependence, repeat.interpretation.repeats], [reworded, [first.id], 'derived_from_delivered_memory', first.id]);
+  assert.match(t1Line(repeat, { ceiling: 4096 }).line, new RegExp(`^Model-proposed repeat of "${first.id}" in other words; not independent corroboration`, 'u'));
+  assert.deepEqual([own.memoryDependencies, own.interpretation.repeats], [undefined, undefined]);
+  const graph = createShadowGraph(); graph.importData(again.data);
+  assert.ok(privilegedValidate(graph));
+
+  // Asked about once, under the record it repeats, also where only the repeat's words are in the turn.
+  const change = 'Empty CSV fields no longer survive: they are dropped while parsing.';
+  const ended = await laterTurn(f, 'session-3', '2026-12-11T12:00:00.000Z', change, claim => {
+    assert.deepEqual(claim.correctionCandidates.filter(({ recordId }) => recordId !== own.id).map(({ recordId, priorChosen }) => [recordId, priorChosen]), [[first.id, first.chosen]]);
+    return { records: [{ list: [['chosen', change]] }], earlier: [{ recordId: first.id, now: 'changed', statement: change }] };
+  });
+  const later = createShadowGraph(); later.importData(ended.data);
+  const read = later.context({ project: 'fixture', query: 'empty CSV fields filter step', compact: true }).relevant.items;
+  for (const id of [first.id, repeat.id]) assert.deepEqual(read.find(entry => (entry.line?.recordId ?? entry.record?.id) === id).correctedBy, [ended.made[0].id], id);
+  assert.equal(read.find(entry => (entry.line?.recordId ?? entry.record?.id) === own.id).correctedBy, undefined);
+});
+test('a repeat is not taken on an unknown record, an attempt, or a record the same turn changed; an empty one costs nothing', async t => {
+  const first = async f => { await readTurn(f); return (await f.read()).records.find(record => record.kind === 'decision').id; };
+  for (const make of [() => ({ records: [{ list: [['chosen', reworded]], repeats: 'decision_unknown' }] }), () => ({ records: [{ list: [['chosen', reworded]], repeats: '' }] }),
+    id => ({ records: [{ kind: 'attempt', list: [['solution', reworded], ['result', 'It works.']], repeats: id }] }),
+    id => ({ records: [{ list: [['chosen', reworded]], repeats: id }], earlier: [{ recordId: id, now: 'changed', statement: reworded }] })]) {
+    const f = await fixture(t), id = await first(f);
+    const { made } = await laterTurn(f, 'session-2', '2026-12-11T11:00:00.000Z', `${reworded} It works.`, () => make(id));
+    assert.deepEqual([made.length, made[0].memoryDependencies, made[0].interpretation.repeats], [1, undefined, undefined], String(make));
+  }
+});
+test('the turn reader is asked which records only repeat an earlier one, when it is offered any', async t => {
+  const { claim } = await reversingTurn(t);
+  const asked = extractionRequest(claim.item, claim.text, quoted, claim).prompt, bare = extractionRequest(claim.item, claim.text, quoted, { ...claim, correctionCandidates: [] }).prompt;
+  assert.ok(/gives repeats, that earlier record's recordId/u.test(asked) && !bare.includes('repeats, that'));
+});
 test('the earlier records offered to a turn are current, short, from extraction, and hold to their share of the prompt', async t => {
   const f = await fixture(t);
   await readTurn(f);

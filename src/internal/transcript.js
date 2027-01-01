@@ -66,6 +66,15 @@ export const matchKey = (text) => digest(text.replace(/\s+/g, ' ').trim());
 // What two statements are compared by when one may repeat the other: the same,
 // as a reader sees it, without the bold and link targets a report adds.
 export const statementKey = (text) => matchKey(text.replace(/\[([^\][]*)\]\([^\s()]*\)/g, '$1').replaceAll('**', ''));
+// Whether a record derived from another only says it again: word for word, or in
+// other words as the turn reader judged it. Codex names all it was delivered,
+// also beside what is new, so the dependency alone does not say so.
+export function repeatsRecord(record, original) {
+  const said = (value) => value?.chosen ?? value?.text;
+  if (!original || !(record?.memoryDependencies ?? []).includes(original.id)) return false;
+  return record.interpretation?.repeats === original.id
+    || (typeof said(record) === 'string' && typeof said(original) === 'string' && statementKey(said(record)) === statementKey(said(original)));
+}
 
 // The end of the file's last complete line (just past its last newline), or 0
 // when it has none: where a cursor is anchored, so it never starts inside a
