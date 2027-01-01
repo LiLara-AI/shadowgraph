@@ -206,4 +206,14 @@ test('one update command installs the newest published build and moves the activ
   // The next update removes the one before the last.
   at('push', '--quiet', 'origin', 'main');
   assert.deepEqual([(await ok(run(script, ['--update'], { home, env: moved }))).removed, (await readdir(runtimes)).sort()], [[first], [edited, unpublished, newer, 'notes'].sort()]);
+  // A capability turned off still names its build in the record, so that one stays too.
+  await ok(cli(home, ['deactivate', 'capture']));
+  const latest = [];
+  for (const name of ['fourth', 'fifth']) {
+    latest.push(await version(name));
+    at('push', '--quiet', 'origin', 'main');
+    latest.push((await ok(run(script, ['--update'], { home, env: moved }))).removed);
+  }
+  assert.equal(JSON.parse(await readFile(record, 'utf8')).capabilities.capture.runtime.commit, newer);
+  assert.deepEqual([latest[1], latest[3], (await readdir(runtimes)).sort()], [[unpublished], [], [edited, newer, latest[0], latest[2], 'notes'].sort()]);
 });

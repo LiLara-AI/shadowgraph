@@ -71,8 +71,8 @@ async function removeOlderRuntimes(runtimes, home, commit, within) {
       if (/^[0-9a-f]{40}\.removed$/u.test(entry.name)) await rm(path, { recursive: true, force: true });
       if (!/^[0-9a-f]{40}$/u.test(entry.name) || kept.has(entry.name) || !await within(entry.name, commit) || (await pinnedRuntime(path)).commit !== entry.name) continue;
       await rename(path, `${path}.removed`);
-      removed.push(entry.name);
       await rm(`${path}.removed`, { recursive: true, force: true });
+      removed.push(entry.name);
     } catch { /* The next update tries again. */ }
   }
   return removed;

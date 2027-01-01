@@ -295,7 +295,7 @@ PR-37a and PR-37d preserve unknown controls but do not enforce retention; they a
 | `<backup>.control.json`, beside a backup | ShadowGraph, per backup | a byte copy of the store's ledger when the backup was made | written by `backup`, never replaced by different bytes |
 | `<SHADOWGRAPH_HOME or ~/.shadowgraph>/deletion-registry.json` | ShadowGraph, per user | tombstones with lineage ids, for every store; content-free | read at restore, import and load (for the merge refusal only); appended by every purge from PR-37d, under its lock; never pruned; owner-clearable; never in backups or exports |
 | `<SHADOWGRAPH_HOME or ~/.shadowgraph>/deletion-registry.json.lock` | ShadowGraph, per user | the process appending to the registry; transient | held while a purge writes the registry, removed on release; a dead holder's is reclaimed once stale |
-| `<SHADOWGRAPH_HOME or ~/.shadowgraph>/runtime/<commit>/` | ShadowGraph, per user | a gate commit's packed build | installed at a gate; removed by hand |
+| `<SHADOWGRAPH_HOME or ~/.shadowgraph>/runtime/<commit>/` | ShadowGraph, per user | a commit's packed build | installed at a gate or by an update; an update removes those older than the one it replaced, the rest by hand |
 | The host's session transcript | Claude Code | the delivered payload, verbatim, redacted before stdout; once capture is active, read (never written) by `capture --hook` for the assistant's text, from where the session was first captured | outside ShadowGraph's control |
 
 ### SQLite carrier diagnostics
