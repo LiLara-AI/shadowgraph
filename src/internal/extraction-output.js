@@ -311,9 +311,14 @@ function prepareTurn(item, source, value, members, correctionCandidates) {
   const saidBy = ({ kind, values }) => (kind === 'attempt' ? '' : values.chosen ?? values.text);
   for (const { recordId, statement } of value.corrections ?? []) {
     const candidate = correctionCandidates.find(old => old.recordId === recordId), correction = { recordId, statement, expectedHash: candidate?.expectedHash };
-    if (!candidate || statement === candidate.priorChosen || records.some(record => record.correction?.recordId === recordId)) continue;
-    const holder = records.find(record => !record.correction && saidBy(record) && (saidBy(record).includes(statement) || statement.includes(saidBy(record))));
-    if (holder && source.includes(statement)) { holder.correction = correction; continue; }
+    if (!candidate || statement === candidate.priorChosen || records.some(({ correction: made }) => made && [made, ...(made.also ?? [])].some(link => link.recordId === recordId))) continue;
+    const holder = records.find(record => saidBy(record) && (saidBy(record).includes(statement) || statement.includes(saidBy(record))));
+    if (holder && source.includes(statement)) {
+      // One statement may end several earlier records; it is kept once.
+      if (holder.correction) (holder.correction.also ??= []).push({ recordId, expectedHash: candidate.expectedHash });
+      else holder.correction = correction;
+      continue;
+    }
     const own = turnInterpretation({ kind: 'memory', fields: [{ name: 'text', text: statement, sourceRef: item.id }] }, item, source, members);
     if (own) { const { places, ...memory } = own; records.push({ ...memory, correction }); }
   }

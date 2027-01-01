@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { createStorage } from '../storage.js';
-import { createShadowGraph } from '../shadowgraph.js';
+import { createShadowGraph, MAX_PAGE_LIMIT } from '../shadowgraph.js';
 import { extractionModel, QUOTED_RECIPE, CODEX_PROMPT_VERSION, CODEX_OUTPUT_SCHEMA_VERSION, TURN_PROMPT_VERSION, TURN_OUTPUT_SCHEMA_VERSION } from './extraction-contract.js';
 import { sameExtractionBinding, validExtractionBinding } from './extraction-provenance.js';
 import { isValidIsoInstant } from '../fact-validity.js';
@@ -86,12 +86,14 @@ const MAX_TURN_CANDIDATES = { decision: 8, memory: 4 }, TURN_CANDIDATE_CHARS = 6
 function candidatesFor(graph, live, item, text, options, turn) {
   if (!quotedRecipe(options.provider, options.recipe) || (item.source?.role !== 'user' && !turn)) return [];
   const sameSetup = source => !options.extractionBinding || sameExtractionBinding(source.observation?.extractionBinding, options.extractionBinding);
-  const found = graph.context({ project: item.project, query: text, limit: CANDIDATE_READ, compact: false }).relevant.items.flatMap(({ record, correctedBy }) => {
+  const found = graph.context({ project: item.project, query: text, limit: turn ? MAX_PAGE_LIMIT : CANDIDATE_READ, compact: false }).relevant.items.flatMap(({ record, correctedBy }) => {
     const source = live.records.find(value => value.id === record?.captureRef), original = live.records.find(value => value.id === record?.id);
     // A sentence the model selected from a message is no decision kept verbatim.
     const prior = record?.kind === 'decision' ? record.chosen : record?.kind === 'memory' && record.status === 'active' && (turn || !record.interpretation) ? record.text : null;
     if (typeof prior !== 'string' || !prior || !original || !source || record.memoryDependencies?.length || ['superseded', 'archived', 'abandoned', 'stale'].includes(record.status)) return [];
-    if (turn ? correctedBy || prior.length > TURN_CANDIDATE_CHARS || !sameSetup(source)
+    // Already corrected by another turn: said. By this one, read again: asked again.
+    const settled = (correctedBy ?? []).some(id => live.records.find(value => value.id === id)?.captureRef !== item.id);
+    if (turn ? settled || prior.length > TURN_CANDIDATE_CHARS || !sameSetup(source)
       : source.source?.role !== 'user' || !sameExtractionBinding(source.observation?.extractionBinding, options.extractionBinding)) return [];
     return [{ kind: record.kind, candidate: { recordId: record.id, priorChosen: prior, expectedHash: digest(JSON.stringify(original)) } }];
   });

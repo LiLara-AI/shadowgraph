@@ -604,6 +604,42 @@ test('a correction that names no offered record, or quotes nothing the work said
     assert.ok(!data.records.some(record => record.correction));
   }
 });
+test('a mark outlives its correcting record when that one is replaced, and goes when it is withdrawn', async t => {
+  const correctorsOf = (data, id) => {
+    const graph = createShadowGraph(); graph.importData(data);
+    return graph.context({ project: 'fixture', query: 'CSV import filter step', compact: true }).relevant.items.find(entry => (entry.line?.recordId ?? entry.record?.id) === id)?.correctedBy;
+  };
+  const { f, first, commit } = await reversingTurn(t);
+  const { made: [second] } = await commit({ recordId: first.id, statement: reversal });
+  const third = await f.change(graph => {
+    const next = graph.addDecision({ project: 'fixture', originId: 'fixture-origin', title: 'third', chosen: 'The CSV import has no filter step; the parser skips empty fields.' });
+    graph.supersedeDecision({ project: 'fixture', originId: 'fixture-origin', decisionId: second.id, replacementId: next.id });
+    return next;
+  });
+  assert.deepEqual(correctorsOf(await f.read(), first.id), [third.id], 'a newer choice does not make the first one true again');
+  const data = await f.read();
+  Object.assign(data.records.find(record => record.id === second.id), { status: 'abandoned', supersededBy: null });
+  assert.equal(correctorsOf(data, first.id), undefined);
+});
+test('one sentence that ends two records is kept once and marks both', () => {
+  const both = 'One parser replaces both the filter step and the split step.', item = { id: 'capture_both', observedAt: START, source: { role: 'assistant' } };
+  const text = `[user asked]\nTidy the import.\n\n[assistant reported at the end of the turn]\n${both}`;
+  const correctionCandidates = ['a', 'b'].map(id => ({ recordId: id, priorChosen: `step ${id}`, expectedHash: id }));
+  const corrections = [...correctionCandidates, correctionCandidates[0]].map(({ recordId }) => ({ recordId, statement: both }));
+  const { records } = prepareExtraction(item, text, { records: [], corrections }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates });
+  assert.deepEqual(records.map(({ values, correction }) => [values.text, correction.recordId, correction.also.map(link => link.recordId)]), [[both, 'a', ['b']]]);
+  assert.match(t1Line({ id: 'm', kind: 'memory', text: both, correction: { status: 'model_proposed', recordId: 'a', alsoCorrects: ['b'], applied: false, statement: both } }, { ceiling: 4096 }).line, /corrects "a", "b", which/);
+});
+test('a choice said again after it was corrected is a new record, not a repeat of the corrected one', async t => {
+  const { f, first, commit } = await reversingTurn(t);
+  await commit({ recordId: first.id, statement: reversal });
+  f.clock('2026-12-11T12:00:00.000Z');
+  await f.change(graph => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: `Back to the first way. ${chosen}.`, admission, source: { event: 'Stop', sessionId: 'session-3', role: 'assistant' } }));
+  const claim = await claimCapture(f.options);
+  await commitCapture(f.options, claim, { status: 'success', value: { records: [{ kind: 'decision', fields: fields(claim.id, [['chosen', chosen]]) }] }, receipt: { invocationStarted: true, model: claim.model } });
+  const again = (await f.read()).records.find(record => record.captureRef === claim.id);
+  assert.deepEqual([again.chosen, again.memoryDependencies], [chosen, undefined]);
+});
 test('the earlier records offered to a turn are current, short, from extraction, and hold to their share of the prompt', async t => {
   const f = await fixture(t);
   await readTurn(f);
@@ -612,12 +648,15 @@ test('the earlier records offered to a turn are current, short, from extraction,
   const data = await f.read(), first = data.records.find(record => record.kind === 'decision');
   const like = (id, fields) => data.records.push({ ...structuredClone(first), id, erasureToken: randomUUID(), alternatives: [], ...fields });
   for (let index = 0; index < 20; index += 1) like(`decision_like_${index}`, { chosen: `The import filter step rule ${index}: ${'\u6f22'.repeat(480)}` });
+  for (let index = 0; index < 60; index += 1) like(`decision_more_${index}`, { chosen: `The import filter step note ${index} ${'y'.repeat(600)}` });
+  like('memory_late', { kind: 'memory', memoryType: 'episode', key: 'late', text: 'The import filter step stays out.', status: 'active', scope: {}, chosen: undefined, title: undefined, temporal: { validFrom: first.createdAt, validTo: null } });
   like('decision_long', { chosen: `The import filter step ${'x'.repeat(700)}` });
   like('decision_old', { chosen: 'The import filter step of old', status: 'superseded' });
   like('decision_manual', { chosen: 'The import filter step by hand', captureRef: undefined });
   await writeFile(f.options.file, JSON.stringify(data));
   const claim = await claimCapture(f.options), offered = claim.correctionCandidates;
   assert.ok(offered.length >= 6 && offered.length <= 12, `${offered.length} offered`);
+  assert.ok(offered.some(({ recordId }) => recordId === 'memory_late'), 'however many decisions match, a memory has its places');
   assert.ok(Buffer.byteLength(JSON.stringify(offered.map(({ recordId, priorChosen }) => [recordId, priorChosen]))) <= 12100);
   for (const id of ['decision_long', 'decision_old', 'decision_manual']) assert.ok(!offered.some(({ recordId }) => recordId === id), id);
 });
