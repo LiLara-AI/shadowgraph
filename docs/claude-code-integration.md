@@ -105,7 +105,9 @@ node scripts\install-runtime.mjs --update
 
 It fetches the published `main` branch, installs its newest commit and moves the hooks and every active capability to it under the approval you gave at setup. The store, projects, sharing, model, account and setup identity stay the same, so captures waiting to be read are still read. A capability you turned off stays off. It takes only a commit that is published on `main` and newer than the one in service.
 
-You are asked again only when a new version would capture, send or share more than you approved (`update_requires_new_approval`): nothing changes until you activate it as above. If the new version does not accept the recorded setup, the earlier one stays in service. Earlier runtimes are kept.
+You are asked again only when a new version would capture, send or share more than you approved (`update_requires_new_approval`): nothing changes until you activate it as above. If the new version does not accept the recorded setup, the earlier one stays in service.
+
+An update keeps the version in service and the one before it, which a session still open may be running, and removes the older ones. Any published version can be installed again with `--commit <sha>`. A version whose files you changed is not removed.
 
 ## Everyday commands
 

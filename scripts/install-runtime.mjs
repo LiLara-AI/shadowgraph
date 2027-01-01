@@ -11,13 +11,14 @@
 // published main branch, installs its newest commit (or `--commit`) and moves
 // the active setup to it under the approval the owner already gave, so it asks
 // nothing (src/activation.js updateActivation). It takes only a commit that is
-// published there and newer than the one in service.
+// published there and newer than the one in service. It then removes the older
+// builds, keeping the one before it: a session still open may run that one.
 //
 // usage: node scripts/install-runtime.mjs [--update] [--commit <revision>] [--home <directory>]
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -54,6 +55,29 @@ function npmCli() {
   return found;
 }
 
+// Only a build this script can install again is removed: published, older than the one in service, and holding exactly
+// what its tarball holds. Anything else in the directory stays, as does a build that cannot be removed now.
+async function removeOlderRuntimes(runtimes, home, commit, within) {
+  const { capabilities = {}, history = [] } = JSON.parse(await readFile(join(home, 'activation.json'), 'utf8'));
+  const previous = history.findLast((entry) => entry.change === 'update' && entry.runtimeCommit === commit)?.fromCommit;
+  const removed = [];
+  if (!previous) return removed;
+  const kept = new Set([commit, previous, ...Object.values(capabilities).map((capability) => capability?.runtime?.commit)]);
+  for (const entry of await readdir(runtimes, { withFileTypes: true })) {
+    const path = join(runtimes, entry.name);
+    if (!entry.isDirectory()) continue;
+    try {
+      // Renamed first, so that a removal cut short never leaves half a build under a commit's name.
+      if (/^[0-9a-f]{40}\.removed$/u.test(entry.name)) await rm(path, { recursive: true, force: true });
+      if (!/^[0-9a-f]{40}$/u.test(entry.name) || kept.has(entry.name) || !await within(entry.name, commit) || (await pinnedRuntime(path)).commit !== entry.name) continue;
+      await rename(path, `${path}.removed`);
+      removed.push(entry.name);
+      await rm(`${path}.removed`, { recursive: true, force: true });
+    } catch { /* The next update tries again. */ }
+  }
+  return removed;
+}
+
 const update = process.argv.includes('--update');
 const args = process.argv.slice(2).filter((argument) => argument !== '--update');
 const options = {};
@@ -71,11 +95,11 @@ const tree = (await git('rev-parse', '--verify', `${commit}^{tree}`)).toString('
 const runtime = await canonicalPath(join(home, 'runtime', commit));
 if (!/shadowgraph/iu.test(runtime)) throw new Error(`runtime_path_must_name_shadowgraph (${runtime})`);
 runtimeHookCommand(runtime);
+const within = (older, newer) => git('merge-base', '--is-ancestor', older, newer).then(() => true, () => false);
 if (update) {
   const { capabilities = {} } = JSON.parse(await readFile(join(home, 'activation.json'), 'utf8').catch(() => '{}'));
   const current = Object.values(capabilities).find((capability) => capability?.state === 'active')?.runtime?.commit;
   if (!/^[0-9a-f]{40}$/u.test(current ?? '')) throw new Error(`update_requires_active_setup (${home})`);
-  const within = (older, newer) => git('merge-base', '--is-ancestor', older, newer).then(() => true, () => false);
   if (!await within(commit, 'refs/remotes/origin/main')) throw new Error(`update_not_published (${commit} is not on the published main branch)`);
   if (!await within(current, commit)) throw new Error(`update_not_newer (${commit} does not follow ${current}, the version in service, or this checkout does not hold that version)`);
 }
@@ -111,5 +135,7 @@ if (existsSync(runtime)) {
 if (update) {
   const { updateActivation } = await import(pathToFileURL(join(result.path, 'src', 'activation.js')).href);
   result.update = await updateActivation({ env: { ...process.env, SHADOWGRAPH_HOME: home }, runtime: result.path });
+  // The update is in service by now, so nothing here may fail it.
+  result.removed = await removeOlderRuntimes(dirname(runtime), home, commit, within).catch(() => []);
 }
 console.log(JSON.stringify({ ...result, command: runtimeHookCommand(result.path) }, null, 2));
