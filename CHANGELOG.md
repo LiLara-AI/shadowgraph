@@ -5,6 +5,7 @@
 ### Added
 
 - One command updates a setup in service, with nothing to confirm: `node scripts/install-runtime.mjs --update`. It installs the newest published version and carries over what you approved at setup: the store, projects, sharing, model and account. Before, every version needed the whole activation and its confirmations again, and captures still waiting to be read were then never read. You are asked again only when a version would capture, send or share more than you approved.
+- An update removes the versions it no longer needs. Each one stayed installed, about 6 MB apiece: 30 versions and 170 MB on one machine. The version in service and the one before it stay, and so does one whose files were changed; any published version can be installed again.
 
 ### Fixed
 

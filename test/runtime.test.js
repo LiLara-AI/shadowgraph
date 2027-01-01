@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { appendFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -148,7 +148,7 @@ test('a runtime is only installed under a path that names ShadowGraph and that a
   assert.equal(existsSync(unsafe), false);
 });
 
-test('one update command installs the newest published build and moves the active setup to it without asking; an unpublished or older one is refused', async (t) => {
+test('one update command installs the newest published build and moves the active setup to it without asking, keeps the build before it and removes the older ones; an unpublished or older one is refused', async (t) => {
   const home = await scratchDirectory(t, 'shadowgraph-update-');
   const repository = join(home, 'checkout');
   const at = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -157,6 +157,7 @@ test('one update command installs the newest published build and moves the activ
   execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', join(home, 'published.git')]);
   at('remote', 'add', 'origin', join(home, 'published.git'));
   const version = async (name) => { await writeFile(join(repository, 'src', 'version-note.js'), `// ${name}\n`); at('add', '-A'); at('commit', '--quiet', '-m', name); return at('rev-parse', 'HEAD'); };
+  const edited = await version('edited');
   const older = await version('older');
   const first = await version('first');
   at('push', '--quiet', 'origin', 'main');
@@ -166,6 +167,11 @@ test('one update command installs the newest published build and moves the activ
   const record = join(home, 'shadowgraph-home', 'activation.json');
   await writeFile(store, '{}');
   const ok = async (running) => { const done = await running; assert.equal(done.code, 0, done.stderr); return JSON.parse(done.stdout); };
+  for (const commit of [edited, older]) await ok(run(script, ['--commit', commit], { home }));
+  const runtimes = join(home, 'shadowgraph-home', 'runtime');
+  await appendFile(join(runtimes, edited, 'README.md'), '\nmine\n');
+  await mkdir(join(runtimes, 'notes'));
+  await mkdir(join(runtimes, `${'a'.repeat(40)}.removed`, 'src'), { recursive: true });
   const before = await ok(run(script, [], { home }));
   for (const extra of [[], ['--capture']]) await ok(cli(home, ['install-hooks', ...extra, '--settings', settings, '--runtime', before.path]));
   for (const capability of ['delivery', 'capture']) await ok(cli(home, ['activate', capability, '--evidence', 'receipt-test', '--store', store, '--host-version', '0.0.0', '--settings', settings, '--runtime', before.path]));
@@ -189,5 +195,25 @@ test('one update command installs the newest published build and moves the activ
   assert.deepEqual([capabilities.delivery.runtime.commit, capabilities.capture.runtime.commit], [unpublished, unpublished]);
   const commands = Object.values(JSON.parse(await readFile(settings, 'utf8')).hooks).flat().flatMap((group) => group.hooks.map((handler) => handler.command));
   assert.ok(commands.length > 2 && commands.every((command) => command.includes(unpublished)));
-  assert.equal((await ok(run(script, ['--update'], { home, env: moved }))).update.changed, false);
+  // Left: the build in service, the one before it, an edited one and what is not a build. Gone: the older build and a
+  // removal an earlier run did not finish.
+  assert.deepEqual([updated.removed, (await readdir(runtimes)).sort()], [[older], [edited, first, unpublished, 'notes'].sort()]);
+  // A build newer than the one in service is not touched, and an update with nothing new removes nothing more.
+  const newer = await version('third');
+  await ok(run(script, ['--commit', newer], { home }));
+  const again = await ok(run(script, ['--update'], { home, env: moved }));
+  assert.deepEqual([again.update.changed, again.removed, (await readdir(runtimes)).sort()], [false, [], [edited, first, unpublished, newer, 'notes'].sort()]);
+  // The next update removes the one before the last.
+  at('push', '--quiet', 'origin', 'main');
+  assert.deepEqual([(await ok(run(script, ['--update'], { home, env: moved }))).removed, (await readdir(runtimes)).sort()], [[first], [edited, unpublished, newer, 'notes'].sort()]);
+  // A capability turned off still names its build in the record, so that one stays too.
+  await ok(cli(home, ['deactivate', 'capture']));
+  const latest = [];
+  for (const name of ['fourth', 'fifth']) {
+    latest.push(await version(name));
+    at('push', '--quiet', 'origin', 'main');
+    latest.push((await ok(run(script, ['--update'], { home, env: moved }))).removed);
+  }
+  assert.equal(JSON.parse(await readFile(record, 'utf8')).capabilities.capture.runtime.commit, newer);
+  assert.deepEqual([latest[1], latest[3], (await readdir(runtimes)).sort()], [[unpublished], [], [edited, newer, latest[0], latest[2], 'notes'].sort()]);
 });
