@@ -348,6 +348,8 @@ function prepareTurn(item, source, value, members, correctionCandidates) {
     const own = asMemory(statement) || asMemory(sentenceOf(source, statement));
     if (own) { const { places, ...memory } = own; records.push({ ...memory, correction: { ...correction, statement: memory.values.text } }); }
   }
+  // What corrects one earlier record is no mere repeat of another.
+  for (const record of records) if (record.correction) delete record.repeats;
   return { records, unsupported };
 }
 

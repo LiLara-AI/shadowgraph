@@ -2290,10 +2290,13 @@ export function createShadowGraph(options = {}) {
   }
 
   // The earlier record the turn reader says a decision or memory only says again in
-  // other words: one it was offered, still current and unchanged since.
+  // other words: one it was offered, still current and unchanged since, from an
+  // earlier message. One this same turn made is what a second reading replaces.
   function rewordedRepeat(item, proposed, promptVersion) {
     const old = promptVersion === TURN_PROMPT_VERSION && proposed.repeats ? records.get(proposed.repeats.recordId) : undefined;
-    return old && captureOwner(item).owns(old) && (old.kind === 'memory' ? old.status === 'active' : old.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(old.status))
+    const source = captures.get(old?.captureRef);
+    return source && compareInstants(source.observedAt, item.observedAt) < 0 && captureOwner(item).owns(old)
+      && (old.kind === 'memory' ? old.status === 'active' : old.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(old.status))
       && createHash('sha256').update(JSON.stringify(old)).digest('hex') === proposed.repeats.expectedHash ? old : undefined;
   }
 

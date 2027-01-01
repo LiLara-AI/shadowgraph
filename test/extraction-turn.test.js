@@ -712,6 +712,39 @@ test('a repeat is not taken on an unknown record, an attempt, or a record the sa
     assert.deepEqual([made.length, made[0].memoryDependencies, made[0].interpretation.repeats], [1, undefined, undefined], String(make));
   }
 });
+test('a turn read again does not mark its new record as a repeat of the one it replaces, nor an older turn as a repeat of a newer one', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  const old = (await f.read()).records.find(record => record.kind === 'decision');
+  const again = async () => {
+    await f.change(graph => privilegedRequestReprocess(graph, { id: f.items[3].id, project: 'fixture', originId: 'fixture-origin' }));
+    const claim = await claimCapture(f.options);
+    assert.equal(claim.id, f.items[3].id);
+    return claim;
+  };
+  const commit = async (claim, list, repeats) => {
+    assert.equal((await commitCapture(f.options, claim, { status: 'success', value: { records: [{ kind: 'decision', fields: fields(claim.id, list), repeats }] }, receipt: { invocationStarted: true, model: claim.model } })).status, 'committed');
+    return (await f.read()).records.findLast(record => record.kind === 'decision' && record.captureRef === claim.id);
+  };
+  const claim = await again();
+  assert.ok(claim.correctionCandidates.some(({ recordId }) => recordId === old.id));
+  const replacement = await commit(claim, [['chosen', chosen]], old.id);
+  assert.notEqual(replacement.id, old.id);
+  assert.deepEqual([replacement.memoryDependencies, replacement.interpretation.repeats], [undefined, undefined]);
+  const graph = createShadowGraph(); graph.importData(await f.read());
+  assert.deepEqual(graph.context({ project: 'fixture' }).activeDecisions.map(({ id }) => id), [replacement.id]);
+
+  const { made: [newer] } = await laterTurn(f, 'session-2', '2026-12-11T11:00:00.000Z', reworded, () => ({ records: [{ list: [['chosen', reworded]] }] }));
+  const third = await commit(await again(), [['chosen', chosen], ['reason', reason]], newer.id);
+  assert.deepEqual([third.chosen, third.memoryDependencies], [chosen, undefined]);
+});
+test('a record that changes one earlier record is no mere repeat of another', () => {
+  const both = 'The filter step is gone, so the split step runs first now.', item = { id: 'capture_two', observedAt: START, source: { role: 'assistant' } };
+  const correctionCandidates = ['a', 'b'].map(id => ({ recordId: id, priorChosen: `step ${id}`, expectedHash: id }));
+  const { records } = prepareExtraction(item, `[user asked]\nTidy the import.\n\n[assistant reported at the end of the turn]\n${both}`,
+    { records: [{ kind: 'decision', fields: fields(item.id, [['chosen', both]]), repeats: 'a' }], earlier: [{ recordId: 'a', now: 'still_true' }, { recordId: 'b', now: 'changed', statement: both }] }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates });
+  assert.deepEqual(records.map(({ correction, repeats }) => [correction.recordId, repeats]), [['b', undefined]]);
+});
 test('the turn reader is asked which records only repeat an earlier one, when it is offered any', async t => {
   const { claim } = await reversingTurn(t);
   const asked = extractionRequest(claim.item, claim.text, quoted, claim).prompt, bare = extractionRequest(claim.item, claim.text, quoted, { ...claim, correctionCandidates: [] }).prompt;
