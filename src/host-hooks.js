@@ -144,6 +144,27 @@ export async function installedHandlers(path) {
   }
 }
 
+// The settings with every installed kind of ShadowGraph's handlers moved from
+// one pinned runtime to another (src/activation.js updateActivation, which
+// writes them). Every handler must run the old runtime, and the new build's
+// must use no event that is not installed: more events were never approved.
+export async function repinnedSettings(path, from, runtime) {
+  const { text, settings } = await readSettings(path);
+  const old = `"${join(from, 'src', 'cli.js').replaceAll('\\', '/')}"`;
+  let next = settings;
+  for (const [kind, url] of Object.entries(HOOK_KINDS)) {
+    const installed = handlersByEvent(settings, kind);
+    if (Object.keys(installed).length === 0) continue;
+    if (Object.values(installed).flat().some(({ command }) => !command.endsWith(` ${old} ${kind} --hook`))) throw new Error(`update_hooks_run_another_runtime (${path})`);
+    const template = JSON.parse(await readFile(url, 'utf8'));
+    const added = Object.keys(template.hooks).filter((event) => !installed[event]);
+    if (added.length > 0) throw new Error(`update_requires_new_approval (this build's ${kind} hooks also use ${added.join(', ')})`);
+    for (const groups of Object.values(template.hooks)) for (const group of groups) for (const handler of group.hooks) handler.command = runtimeHookCommand(runtime, undefined, kind);
+    next = withShadowGraphHooks(next, template, kind);
+  }
+  return { text, settings, next };
+}
+
 // Install or uninstall ShadowGraph's hooks in one settings file. An install
 // is of one kind (`deliver` unless `kind` says `capture`) and replaces only
 // that kind's handlers; an uninstall removes the kind named, or both. Nothing

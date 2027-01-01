@@ -7,14 +7,20 @@
 // beside it. `shadowgraph install-hooks --runtime <dir>` and
 // `shadowgraph activate delivery --runtime <dir>` then name it.
 //
-// usage: node scripts/install-runtime.mjs [--commit <revision>] [--home <directory>]
+// `--update` is the one command for every later version: it fetches the
+// published main branch, installs its newest commit (or `--commit`) and moves
+// the active setup to it under the approval the owner already gave, so it asks
+// nothing (src/activation.js updateActivation). It takes only a commit that is
+// published there and newer than the one in service.
+//
+// usage: node scripts/install-runtime.mjs [--update] [--commit <revision>] [--home <directory>]
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { pinnedRuntime, runtimeHookCommand } from '../src/host-hooks.js';
@@ -48,21 +54,31 @@ function npmCli() {
   return found;
 }
 
-const args = process.argv.slice(2);
+const update = process.argv.includes('--update');
+const args = process.argv.slice(2).filter((argument) => argument !== '--update');
 const options = {};
 for (let at = 0; at < args.length; at += 2) {
   const name = { '--commit': 'commit', '--home': 'home' }[args[at]];
-  if (!name || !args[at + 1] || Object.hasOwn(options, name)) throw new Error('Usage: node scripts/install-runtime.mjs [--commit <revision>] [--home <directory>]');
+  if (!name || !args[at + 1] || Object.hasOwn(options, name)) throw new Error('Usage: node scripts/install-runtime.mjs [--update] [--commit <revision>] [--home <directory>]');
   options[name] = args[at + 1];
 }
 const home = options.home ?? process.env.SHADOWGRAPH_HOME ?? join(homedir(), '.shadowgraph');
 if (!isAbsolute(home)) throw new Error('runtime_home_not_absolute');
 const git = async (...gitArgs) => (await run('git', gitArgs, { cwd: root, maxBuffer: 1024 ** 3, encoding: 'buffer' })).stdout;
-const commit = (await git('rev-parse', '--verify', `${options.commit ?? 'HEAD'}^{commit}`)).toString('utf8').trim();
+if (update) await git('fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+const commit = (await git('rev-parse', '--verify', `${options.commit ?? (update ? 'refs/remotes/origin/main' : 'HEAD')}^{commit}`)).toString('utf8').trim();
 const tree = (await git('rev-parse', '--verify', `${commit}^{tree}`)).toString('utf8').trim();
 const runtime = await canonicalPath(join(home, 'runtime', commit));
 if (!/shadowgraph/iu.test(runtime)) throw new Error(`runtime_path_must_name_shadowgraph (${runtime})`);
 runtimeHookCommand(runtime);
+if (update) {
+  const { capabilities = {} } = JSON.parse(await readFile(join(home, 'activation.json'), 'utf8').catch(() => '{}'));
+  const current = Object.values(capabilities).find((capability) => capability?.state === 'active')?.runtime?.commit;
+  if (!/^[0-9a-f]{40}$/u.test(current ?? '')) throw new Error(`update_requires_active_setup (${home})`);
+  const within = (older, newer) => git('merge-base', '--is-ancestor', older, newer).then(() => true, () => false);
+  if (!await within(commit, 'refs/remotes/origin/main')) throw new Error(`update_not_published (${commit} is not on the published main branch)`);
+  if (!await within(current, commit)) throw new Error(`update_not_newer (${commit} does not follow ${current}, the version in service)`);
+}
 
 let result;
 if (existsSync(runtime)) {
@@ -70,7 +86,7 @@ if (existsSync(runtime)) {
   if (installed.commit !== commit || installed.tree !== tree) throw new Error(`runtime_directory_differs (${runtime})`);
   result = { ...installed, installed: false };
 } else {
-  if (!(await isScratchFile(join(runtime, 'runtime.json'))) && !await confirmOwnerAction('Install the pinned runtime', { runtime, commit, tree })) throw new Error(`runtime_requires_owner_confirmation (${runtime})`);
+  if (!update && !(await isScratchFile(join(runtime, 'runtime.json'))) && !await confirmOwnerAction('Install the pinned runtime', { runtime, commit, tree })) throw new Error(`runtime_requires_owner_confirmation (${runtime})`);
   const staging = await mkdtemp(join(tmpdir(), 'shadowgraph-runtime-'));
   try {
     const source = join(staging, 'source');
@@ -91,5 +107,9 @@ if (existsSync(runtime)) {
     await rm(staging, { recursive: true, force: true });
   }
   result = { ...(await pinnedRuntime(runtime)), installed: true };
+}
+if (update) {
+  const { updateActivation } = await import(pathToFileURL(join(result.path, 'src', 'activation.js')).href);
+  result.update = await updateActivation({ env: { ...process.env, SHADOWGRAPH_HOME: home }, runtime: result.path });
 }
 console.log(JSON.stringify({ ...result, command: runtimeHookCommand(result.path) }, null, 2));

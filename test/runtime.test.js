@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -146,4 +146,48 @@ test('a runtime is only installed under a path that names ShadowGraph and that a
   assert.notEqual(expanded.code, 0);
   assert.match(expanded.stderr, /runtime_path_unsafe_in_a_command/u);
   assert.equal(existsSync(unsafe), false);
+});
+
+test('one update command installs the newest published build and moves the active setup to it without asking; an unpublished or older one is refused', async (t) => {
+  const home = await scratchDirectory(t, 'shadowgraph-update-');
+  const repository = join(home, 'checkout');
+  const at = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  for (const part of ['package.json', 'README.md', 'LICENSE', 'src', 'integrations', 'scripts']) await cp(resolve(part), join(repository, part), { recursive: true });
+  at('init', '--quiet', '--initial-branch=main');
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', join(home, 'published.git')]);
+  at('remote', 'add', 'origin', join(home, 'published.git'));
+  const version = async (name) => { await writeFile(join(repository, 'src', 'version-note.js'), `// ${name}\n`); at('add', '-A'); at('commit', '--quiet', '-m', name); return at('rev-parse', 'HEAD'); };
+  const older = await version('older');
+  const first = await version('first');
+  at('push', '--quiet', 'origin', 'main');
+  const script = join(repository, 'scripts', 'install-runtime.mjs');
+  const settings = join(home, 'settings-fixture.json');
+  const store = join(home, 'memory.json');
+  const record = join(home, 'shadowgraph-home', 'activation.json');
+  await writeFile(store, '{}');
+  const ok = async (running) => { const done = await running; assert.equal(done.code, 0, done.stderr); return JSON.parse(done.stdout); };
+  const before = await ok(run(script, [], { home }));
+  for (const extra of [[], ['--capture']]) await ok(cli(home, ['install-hooks', ...extra, '--settings', settings, '--runtime', before.path]));
+  for (const capability of ['delivery', 'capture']) await ok(cli(home, ['activate', capability, '--evidence', 'receipt-test', '--store', store, '--host-version', '0.0.0', '--settings', settings, '--runtime', before.path]));
+
+  // From here nothing is a scratch file, so any step that asked the owner would fail.
+  const temporary = join(home, 'temporary');
+  await mkdir(temporary);
+  const moved = { TMP: temporary, TEMP: temporary, TMPDIR: temporary };
+  const unpublished = await version('second');
+  const refused = await run(script, ['--update', '--commit', unpublished], { home, env: moved });
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr, /update_not_published/u);
+  const back = await run(script, ['--update', '--commit', older], { home, env: moved });
+  assert.match(back.stderr, /update_not_newer/u);
+  assert.equal(JSON.parse(await readFile(record, 'utf8')).capabilities.capture.runtime.commit, first);
+
+  at('push', '--quiet', 'origin', 'main');
+  const updated = await ok(run(script, ['--update'], { home, env: moved }));
+  assert.deepEqual([updated.commit, updated.update.changed, updated.update.capabilities], [unpublished, true, ['delivery', 'capture']]);
+  const { capabilities } = JSON.parse(await readFile(record, 'utf8'));
+  assert.deepEqual([capabilities.delivery.runtime.commit, capabilities.capture.runtime.commit], [unpublished, unpublished]);
+  const commands = Object.values(JSON.parse(await readFile(settings, 'utf8')).hooks).flat().flatMap((group) => group.hooks.map((handler) => handler.command));
+  assert.ok(commands.length > 2 && commands.every((command) => command.includes(unpublished)));
+  assert.equal((await ok(run(script, ['--update'], { home, env: moved }))).update.changed, false);
 });
