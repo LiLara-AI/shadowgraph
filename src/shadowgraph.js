@@ -2364,6 +2364,12 @@ export function createShadowGraph(options = {}) {
         && (previousDecision?.kind === 'decision' || verbatimDecision) && captureOwner(item).owns(previousDecision)
         && !['superseded', 'archived', 'abandoned', 'stale'].includes(previousDecision.status)
         && createHash('sha256').update(JSON.stringify(previousDecision)).digest('hex') === correction.expectedHash;
+      // What a turn makes untrue is the model's reading of a whole turn: linked, nothing closed.
+      const linkCorrection = input.receipt.promptVersion === TURN_PROMPT_VERSION && ['decision', 'memory'].includes(proposed.kind) && previousDecision && captureOwner(item).owns(previousDecision)
+        && (previousDecision.kind === 'memory' ? previousDecision.status === 'active' : previousDecision.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(previousDecision.status))
+        && createHash('sha256').update(JSON.stringify(previousDecision)).digest('hex') === correction.expectedHash;
+      if (linkCorrection) fields.correction = { status: 'model_proposed', recordId: correction.recordId, sourceRef: item.id, statement: correction.statement, applied: false,
+        limitation: 'The model read one turn of work as making the earlier record untrue, so nothing is closed: that record stays current, marked as corrected by this one. The relationship is not independently verified.' };
       if (applyCorrection) fields.correction = { status: 'model_proposed', recordId: correction.recordId,
         sourceRef: item.id, statement: correction.statement,
         ...(verbatimDecision || verbatimCorrection ? { applied: false } : {}),

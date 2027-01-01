@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createStorage } from '../src/storage.js';
 import { createShadowGraph } from '../src/shadowgraph.js';
@@ -542,4 +544,80 @@ test('a ? inside inline code is no question; a question outside code is still le
   const { records, unsupported } = prepareExtraction(item, text, value, { ...quoted, turn });
   assert.deepEqual(records.map(record => [record.kind, record.values.chosen]), [['decision', chosenRegex]]);
   assert.deepEqual(unsupported.map(entry => entry.text), ['Should I also accept negative durations?', 'Is `a?.b` safe here?']);
+});
+
+// A later turn that reverses a stored decision (2027-01-01: "you must type confirm
+// yourself" was still delivered as current after it had been withdrawn).
+const reversal = 'The import no longer keeps the filter removed: I put the filter step back and mark empty fields before the split.';
+const kept = 'I put the filter step back and mark empty fields before the split.';
+async function reversingTurn(t) {
+  const f = await fixture(t);
+  await readTurn(f);
+  const first = (await f.read()).records.find(record => record.kind === 'decision');
+  f.clock('2026-12-11T11:00:00.000Z');
+  const stop = await f.change(graph => {
+    const record = (event, role, text) => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text, admission, source: { event, sessionId: 'session-2', role },
+      observation: { host: 'claude-code', hostVersion: null, toolName: null, cwd: null, outcome: null } });
+    record('UserPromptSubmit', 'user', 'Large files got slow. Look at the CSV import filter step again.');
+    return record('Stop', 'assistant', `Large files are fast again. ${reversal}`);
+  });
+  const prompt = await claimCapture(f.options);
+  await commitCapture(f.options, prompt, { status: 'success', value: { records: [] }, receipt: { invocationStarted: true, model: prompt.model } });
+  const claim = await claimCapture(f.options);
+  assert.equal(claim.id, stop.id);
+  const commit = async (correction, list = [['chosen', kept]], kind = 'decision') => {
+    const result = await commitCapture(f.options, claim, { status: 'success', value: { records: list ? [{ kind, fields: fields(claim.id, list) }] : [], corrections: [correction] }, receipt: { invocationStarted: true, model: claim.model } });
+    assert.equal(result.status, 'committed');
+    const data = await f.read();
+    return { data, old: data.records.find(record => record.id === first.id), made: data.records.filter(record => record.captureRef === claim.id) };
+  };
+  return { f, first, claim, commit };
+}
+test('a turn that reverses a stored decision is linked to it: the old one stays, and every read names what corrects it', async t => {
+  const { first, claim, commit } = await reversingTurn(t);
+  assert.deepEqual(claim.correctionCandidates.map(({ recordId, priorChosen }) => [recordId, priorChosen]), [[first.id, first.chosen]]);
+  const { prompt } = extractionRequest(claim.item, claim.text, quoted, claim);
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)).earlierRecords, [{ recordId: first.id, statement: first.chosen }]);
+  const { data, old, made: [fresh, ...more] } = await commit({ recordId: first.id, statement: reversal });
+  assert.deepEqual([fresh.chosen, more], [kept, []], 'the record that says what holds now carries it');
+  assert.deepEqual([fresh.correction.recordId, fresh.correction.statement, fresh.correction.applied, fresh.correction.status], [first.id, reversal, false, 'model_proposed']);
+  assert.equal(old.status, first.status, 'nothing is closed on the model\'s word');
+  const graph = createShadowGraph(); graph.importData(data);
+  const item = graph.context({ project: 'fixture', query: 'CSV import filter step', compact: true }).relevant.items.find(entry => (entry.line?.recordId ?? entry.record?.id) === first.id);
+  assert.deepEqual(item.correctedBy, [fresh.id]);
+  assert.ok(privilegedValidate(graph));
+});
+test('a change no record of the turn states is kept as its own sentence, which carries the correction', async t => {
+  for (const list of [null, [['solution', kept], ['result', 'Large files are fast again.']]]) {
+    const { first, commit } = await reversingTurn(t);
+    const { made } = await commit({ recordId: first.id, statement: reversal }, list, 'attempt');
+    const memory = made.find(record => record.kind === 'memory');
+    assert.deepEqual([memory.text, memory.correction.recordId, memory.correction.applied], [reversal, first.id, false]);
+    assert.ok(made.every(record => record.kind !== 'attempt' || !record.correction), 'an attempt corrects nothing');
+  }
+});
+test('a correction that names no offered record, or quotes nothing the work said, is left out and its turn\'s record kept', async t => {
+  for (const correction of [{ recordId: 'decision_unknown' }, { statement: 'The old rule is gone.' }, { statement: 'Large files got slow.' }, { statement: 'keeps the filter' }]) {
+    const { first, commit } = await reversingTurn(t);
+    const { made, data } = await commit({ recordId: first.id, statement: reversal, ...correction });
+    assert.deepEqual(made.map(record => record.chosen), [kept], JSON.stringify(correction));
+    assert.ok(!data.records.some(record => record.correction));
+  }
+});
+test('the earlier records offered to a turn are current, short, from extraction, and hold to their share of the prompt', async t => {
+  const f = await fixture(t);
+  await readTurn(f);
+  f.clock('2026-12-11T11:00:00.000Z');
+  await f.change(graph => privilegedRecordCapture(graph, { project: 'fixture', originId: 'fixture-origin', text: reversal, admission, source: { event: 'Stop', sessionId: 'session-2', role: 'assistant' } }));
+  const data = await f.read(), first = data.records.find(record => record.kind === 'decision');
+  const like = (id, fields) => data.records.push({ ...structuredClone(first), id, erasureToken: randomUUID(), alternatives: [], ...fields });
+  for (let index = 0; index < 20; index += 1) like(`decision_like_${index}`, { chosen: `The import filter step rule ${index}: ${'\u6f22'.repeat(480)}` });
+  like('decision_long', { chosen: `The import filter step ${'x'.repeat(700)}` });
+  like('decision_old', { chosen: 'The import filter step of old', status: 'superseded' });
+  like('decision_manual', { chosen: 'The import filter step by hand', captureRef: undefined });
+  await writeFile(f.options.file, JSON.stringify(data));
+  const claim = await claimCapture(f.options), offered = claim.correctionCandidates;
+  assert.ok(offered.length >= 6 && offered.length <= 12, `${offered.length} offered`);
+  assert.ok(Buffer.byteLength(JSON.stringify(offered.map(({ recordId, priorChosen }) => [recordId, priorChosen]))) <= 12100);
+  for (const id of ['decision_long', 'decision_old', 'decision_manual']) assert.ok(!offered.some(({ recordId }) => recordId === id), id);
 });
