@@ -222,20 +222,20 @@ function headingOf(record) {
   return at < 0 ? null : /(?:^\s*|[.!?\]]\s+)(?:[-*+]\s+|\d+[.)]\s+)?\*\*(?=\S)([^*]{1,80}?)(?:[:.]\*\*|\*\*:)[ \t]*$/u.exec(source.slice(source.lastIndexOf('\n', at - 1) + 1, at))?.[1] ?? null;
 }
 
-// What a line drawn by the extractor opens with. A delivery says it once for
-// all its lines instead (src/delivery.js).
+// What a line drawn by the extractor says. A delivery says it once for all its
+// lines instead (src/delivery.js), which then ask for lines without it (`notice: false`).
 export const MODEL_PROPOSED = 'Model-proposed field interpretation, not verified facts; full source context is required before acting';
 
 // Every decisive part of a record's line, in the order the line carries them:
 // [{ name, text }]. Each is rendered whole and is never cut. The record is the
 // one t1Inputs gives, so a link outside the boundary is never rendered.
-export function t1Parts(record) {
+export function t1Parts(record, { notice = true } = {}) {
   const parts = [];
   const add = (name, text) => parts.push({ name, text });
   if (record.evidenceIndependence === 'derived_from_delivered_memory') add('evidenceIndependence', 'Derived from delivered memory; not independent corroboration');
   if (record.correction?.status === 'model_proposed') add('correction', `Model-proposed correction relationship, not independently verified${record.correction.applied === false ? `; this later message corrects ${show(record.correction.recordId)}, which nothing closed automatically, so it is still marked current` : ''}; source statement ${show(record.correction.statement)}`);
   const interpreted = record.interpretation?.status === 'model_proposed';
-  if (interpreted) add('interpretation', MODEL_PROPOSED);
+  if (interpreted && notice) add('interpretation', MODEL_PROPOSED);
   const heading = interpreted ? headingOf(record) : null;
   if (heading) add('heading', `under the heading ${show(heading)}`);
   if (sourceUnavailable(record)) add('sourceAvailability', 'cited source unavailable; recorded verification retained');
@@ -308,11 +308,11 @@ const sameText = (left, right) => typeof left === 'string' && typeof right === '
 // linked ids are inside the request's boundary (none, unless it says so);
 // `ceiling` bounds `line` only, choosing which whole parts it carries, and
 // every part left out is named.
-export function t1Line(record, { asOf = null, scope = {}, derivedAt = new Date().toISOString(), ceiling = T1_LINE_CEILING, visible = hiddenLink } = {}) {
+export function t1Line(record, { asOf = null, scope = {}, derivedAt = new Date().toISOString(), ceiling = T1_LINE_CEILING, visible = hiddenLink, notice = true } = {}) {
   const inputs = t1Inputs(record, { asOf, visible });
   const shown = inputs.record;
   const digest = t1Digest(inputs);
-  const parts = t1Parts(shown), held = new Set();
+  const parts = t1Parts(shown, { notice }), held = new Set();
   let bytes = 0;
   // The heading takes the room the record's own parts leave.
   for (const part of [...parts.filter(({ name }) => name !== 'heading'), ...parts.filter(({ name }) => name === 'heading')]) {

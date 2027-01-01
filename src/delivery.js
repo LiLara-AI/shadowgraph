@@ -13,7 +13,7 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readExtractionAvailability } from './internal/extraction-availability.js';
-import { RAW_RETENTION_DAYS } from './internal/capture-retention.js';
+import { RAW_EXPIRED, RAW_RETENTION_DAYS } from './internal/capture-retention.js';
 import { extractionSupersession } from './internal/extraction-supersession.js';
 import { activeCapture, promptRole, storeRepository, userWords } from './capture-hook.js';
 import { spoolDirectory, spoolStatus } from './internal/capture-spool.js';
@@ -71,10 +71,12 @@ function framed(lines) {
 // the next is tried, and the head counts every one left out (§23 F-4). The
 // part of the expansion handle every line shares is said once, in the pointer:
 // a line's whole handle is its own `expansion` with the pointer's `handle`.
-export function assemblePayload({ head, items, capBytes = DELIVERY_CAP_BYTES, redact = redactValue, processing }) {
+const sharedHandle = (expansions) => {
+  const handles = expansions.filter(Boolean).map(({ recordId, digest, operation, ...shared }) => shared);
+  return handles.length > 0 && handles.every((shared) => isDeepStrictEqual(shared, handles[0])) ? handles[0] : null;
+};
+export function assemblePayload({ head, items, capBytes = DELIVERY_CAP_BYTES, redact = redactValue, processing, handle = sharedHandle(items.map((item) => (item.tier === 'T1' ? item.expansion : null))) }) {
   const total = head.total ?? items.length;
-  const handles = items.filter((item) => item.tier === 'T1' && item.expansion).map(({ expansion: { recordId, digest, operation, ...shared } }) => shared);
-  const handle = handles.length > 0 && handles.every((shared) => isDeepStrictEqual(shared, handles[0])) ? handles[0] : null;
   const brief = (item) => (handle && item.tier === 'T1' && item.expansion ? { ...item, expansion: { recordId: item.expansion.recordId, digest: item.expansion.digest } } : item);
   let withheld = 0;
   let examined = 0;
@@ -294,9 +296,9 @@ const SESSION_LINE_CEILING = 2048;
 // what redaction removed; its handle stays the read's own, bound to the record
 // as stored, so expansion finds the very revision.
 const CORRECTED = 'A later message corrects this record (correctedBy); nothing was closed automatically, and the correction is a model interpretation, not verified.';
-// The notice each of the extractor's lines opens with is the head's
-// `modelProposed`, and the line is marked instead.
-const marked = (item, record) => (record.interpretation?.status === 'model_proposed' && item.line.startsWith(`${MODEL_PROPOSED}; `) ? { ...item, line: item.line.slice(MODEL_PROPOSED.length + 2), modelProposed: true } : item);
+// The extractor's lines are derived without their notice, which the head's
+// `modelProposed` gives once, and each is marked instead.
+const mark = (record) => (record.interpretation?.status === 'model_proposed' ? { modelProposed: true } : {});
 function itemOf({ tier, line, record, expansion, temporalEvidence, correctedBy }, records, longer = false, room = Infinity) {
   // A record a correction names without closing it says so beside its state.
   const time = { eventTime: temporalEvidence?.eventTime?.state ?? null, currentState: temporalEvidence?.currentState ? { state: temporalEvidence.currentState.state, basis: temporalEvidence.currentState.basis } : null,
@@ -305,14 +307,14 @@ function itemOf({ tier, line, record, expansion, temporalEvidence, correctedBy }
     // The read's record holds only the links its scope shows, so the line is
     // derived from it under the read's instant and scope, and kept only where
     // it names the very revision the read's handle does.
-    const context = { asOf: expansion.asOf, scope: expansion.scope, derivedAt: expansion.derivedAt, ceiling: SESSION_LINE_CEILING, visible: () => true };
+    const context = { asOf: expansion.asOf, scope: expansion.scope, derivedAt: expansion.derivedAt, ceiling: SESSION_LINE_CEILING, visible: () => true, notice: false };
     const bound = t1Line(record, context), rendered = t1Line(redactValue(record), context);
     const whole = !bound.decisiveOmitted.length && !rendered.decisiveOmitted.length;
     // A full record the payload can never hold is delivered as this line too,
     // declaring what it leaves out, rather than not at all.
     if (bound.expansion.digest === expansion.digest && (whole || bytes(`item: ${show(redactValue({ tier, record, ...time }))}`) >= room)) {
       const omitted = rendered.decisiveOmitted;
-      return marked({ tier: 'T1', line: rendered.line, claimClass: bound.claimClass, requiresExpansion: bound.requiresExpansion || !whole, ...(omitted.length ? { omitted } : {}), ...time, expansion }, record);
+      return { tier: 'T1', ...mark(record), line: rendered.line, claimClass: bound.claimClass, requiresExpansion: bound.requiresExpansion || !whole, ...(omitted.length ? { omitted } : {}), ...time, expansion };
     }
   }
   if (tier !== 'T1') return { tier, record, ...time };
@@ -322,11 +324,12 @@ function itemOf({ tier, line, record, expansion, temporalEvidence, correctedBy }
   // showed it; a part the redacted line cannot hold is declared, and the line
   // then asks for expansion.
   const rendered = t1Line(redactValue(full), {
+    notice: false,
     asOf: line.expansion.asOf, scope: line.expansion.scope, derivedAt: line.expansion.derivedAt,
     visible: (id) => (Array.isArray(line.status?.supersededBy) ? line.status.supersededBy : [line.status?.supersededBy]).includes(id)
   });
   const omitted = rendered.decisiveOmitted;
-  return marked({ tier, line: rendered.line, claimClass: line.claimClass, requiresExpansion: line.requiresExpansion || omitted.length > 0, ...(omitted.length ? { omitted } : {}), ...time, expansion: line.expansion }, full);
+  return { tier, ...mark(full), line: rendered.line, claimClass: line.claimClass, requiresExpansion: line.requiresExpansion || omitted.length > 0, ...(omitted.length ? { omitted } : {}), ...time, expansion: line.expansion };
 }
 
 // No prompt at SessionStart: the working set, newest first within each kind and
@@ -507,13 +510,13 @@ export async function runDeliver({ args = [], readInput = () => '', file, storag
     const spoolGaps = spool ? [...(spool.pending ? ['capture_input_waiting'] : []), ...(spool.dropped ? ['capture_input_dropped'] : []), ...(spool.droppedSaturated ? ['capture_drop_accounting_saturated'] : []), ...(spool.unreadable ? ['capture_spool_unreadable'] : [])] : [];
     const processing = capturing || status ? {
       ...(capturing ? captureState() : { capture: 'not_active' }), extraction: extractionAvailability.active ? 'active' : 'not_active',
-      ...(status ? { pending: status.pending, processing: status.processing, failed: status.failed, blocked: status.blocked, oldestPendingAt: status.oldestPendingAt, ...(status.priorSetup ? { priorSetup: status.priorSetup } : {}), extractionAvailable: status.extractionAvailable, ...(status.workerErrors ? { workerErrors: status.workerErrors.map(entry => entry.reason) } : {}), limited: status.limited.map((entry) => entry.limit), gaps: [...new Set([...status.gaps.map((entry) => entry.reason), ...spoolGaps])] } : {}),
+      ...(status ? { pending: status.pending, processing: status.processing, failed: status.failed, blocked: status.blocked, oldestPendingAt: status.oldestPendingAt, ...(status.priorSetup ? { priorSetup: status.priorSetup } : {}), extractionAvailable: status.extractionAvailable, ...(status.workerErrors ? { workerErrors: status.workerErrors.map(entry => entry.reason) } : {}), limited: status.limited.map((entry) => entry.limit), ...(status.gaps.some((entry) => entry.reason === RAW_EXPIRED && entry.sessions > 0) ? { transcriptsBlocked: true } : {}), gaps: [...new Set([...status.gaps.map((entry) => entry.reason), ...spoolGaps])] } : {}),
       ...(!status && spoolGaps.length ? { gaps: spoolGaps } : {}),
       ...(spool && (spool.pending || spool.dropped) ? { inputWaiting: spool.pending, oldestInputAt: spool.oldestAt, inputDropped: spool.dropped, ...(spool.droppedSaturated ? { inputDroppedSaturated: true } : {}) } : {})
     } : undefined;
     // The room one item has alone, as assemblePayload measures it, less the
     // few bytes its head grows by once there are items to count.
-    const room = DELIVERY_CAP_BYTES - bytes(assemblePayload({ head, items: [], processing }).text) - 24;
+    const room = DELIVERY_CAP_BYTES - bytes(assemblePayload({ head, items: [], processing, handle: sharedHandle(relevant.items.map((item) => item.expansion ?? item.line?.expansion)) }).text) - 24;
     // The working set is ordered on the records, then each becomes its line.
     const derived = (session ? sessionOrder(relevant.items) : relevant.items).map((item) => itemOf(item, records, true, room)).filter(Boolean);
     // Lines first, then full records, each in the read's order: a full record

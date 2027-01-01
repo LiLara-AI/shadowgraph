@@ -1129,3 +1129,28 @@ test('what every line would repeat is said once, so more of the working set fits
     }
   }
 });
+
+test('a line derived from delivered memory is marked as the model\'s too, and the notice stays said once', async (t) => {
+  const { cwd, file } = await workspace(t);
+  await seed(file, (graph) => graph.addDecision({ project: 'app', title: 'Keep the empty columns', chosen: 'Keep the empty columns' }));
+  const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(snapshot.records.find((record) => record.kind === 'decision'), { evidenceIndependence: 'derived_from_delivered_memory', interpretation: { status: 'model_proposed', sourceRef: 'capture-1', fieldMapping: [], limitation: 'x', sourceText: 'Keep the empty columns' } });
+  await writeFile(file, JSON.stringify(snapshot));
+  const { items, text } = parsed(await run([], { cwd, stdin: hook('SessionStart'), env: { SHADOWGRAPH_FILE: file } }));
+  assert.equal(items[0].modelProposed, true);
+  assert.match(items[0].line, /^Derived from delivered memory; not independent corroboration; Decision "Keep the empty columns"; status/u);
+  assert.equal(text.split('full source context is required').length, 2);
+});
+
+test('a record is delivered whole up to the room there is and as its line past it, never left out between', async (t) => {
+  const { cwd, storeDir } = await workspace(t);
+  const tiers = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+    const size = 2400 + index * 500, file = join(storeDir, `size-${size}.json`);
+    await seed(file, (graph) => graph.addDecision({ project: 'app', title: 'large one', chosen: 'the large choice', assumptions: [`assumed ${'x'.repeat(2100)}`], evidence: [`seen ${'y'.repeat(size - 2100)}`] }));
+    const { head, items } = parsed(await run([], { cwd, stdin: hook('SessionStart'), env: { SHADOWGRAPH_FILE: file } }));
+    assert.deepEqual([head.delivered, head.omittedForSize], [1, 0], `size ${size}`);
+    return items[0].tier;
+  }));
+  assert.deepEqual([tiers[0], tiers.at(-1)], ['T2', 'T1'], 'the sizes cross the room');
+  assert.deepEqual(tiers, [...tiers].sort().reverse());
+});

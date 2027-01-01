@@ -1716,7 +1716,7 @@ const CATALOG = [
     },
     inputSchema: {
       type: 'object',
-      description: 'Input recipe: copy the line.expansion fields, omit null optional values, and put its scope.project, scope.originId and scope.grantId at top level. Do not pass the operation name or nest a scope object. Keep the digest and original read bounds; no handle field grants wider authority.',
+      description: 'Input recipe: copy the line.expansion fields (for a record a hook delivered, its expansion and the shared handle in the last lines), omit null optional values, and put its scope.project, scope.originId and scope.grantId at top level. Do not pass the operation name or nest a scope object. Keep the digest and original read bounds; no handle field grants wider authority.',
       required: ['recordId', 'digest'],
       properties: {
         recordId: { type: 'string', description: "The line's expansion.recordId." },
