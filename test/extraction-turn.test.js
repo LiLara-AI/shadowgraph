@@ -660,3 +660,16 @@ test('the earlier records offered to a turn are current, short, from extraction,
   assert.ok(Buffer.byteLength(JSON.stringify(offered.map(({ recordId, priorChosen }) => [recordId, priorChosen]))) <= 12100);
   for (const id of ['decision_long', 'decision_old', 'decision_manual']) assert.ok(!offered.some(({ recordId }) => recordId === id), id);
 });
+
+// 2027-01-01 live turn: reports open with a bold sentence, and the model quotes it
+// without the asterisks; with more text on its line it was refused as a fragment.
+test('a bold sentence quoted without its asterisks is whole, also with more text after it on the line', () => {
+  const item = { id: 'capture_bold', observedAt: START, source: { role: 'assistant' } };
+  const keptText = (line, text) => prepareExtraction(item, `[user asked]\nGo on.\n\n[assistant reported at the end of the turn]\n${line}`,
+    { records: [{ kind: 'memory', fields: fields(item.id, [['text', text]]) }] }, { ...quoted, turn: { memberRefs: [] } }).records.map(record => record.values.text);
+  const said = 'The parser skips empty rows.';
+  for (const line of [`**${said}** It is merged.`, `_${said}_ It is merged.`, `**${said}**`, `${said} It is merged.`]) assert.deepEqual(keptText(line, said), [said], line);
+  assert.deepEqual(keptText('**القرارات اللي اتلغت مبقتش توصل.** التعديل اتدمج.', 'القرارات اللي اتلغت مبقتش توصل.'), ['القرارات اللي اتلغت مبقتش توصل.']);
+  // Still a fragment: words of its own sentence before or after it are left out.
+  for (const line of [`It is not true that **${said}** It is merged.`, `**${said}**but only in tests.`, `He claimed: "${said}" as a joke.`]) assert.deepEqual(keptText(line, said), [], line);
+});
