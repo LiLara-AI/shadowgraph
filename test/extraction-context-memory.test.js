@@ -191,3 +191,14 @@ test('the host\'s reminders inside a prompt are not the user\'s words (2026-12-1
   assert.equal(prompt(linked), null, 'a prompt of reminders alone carries nothing to capture');
   assert.equal(prompt('Keep the <system-reminder> tag literal in docs').text, 'Keep the <system-reminder> tag literal in docs', 'an unclosed tag the user types is kept');
 });
+
+test('an extracted memory\'s line leaves out the key made for it and a validity that only repeats when it was recorded', () => {
+  const at = '2026-05-01T00:00:00.000Z', key = `${'ab'.repeat(32)}:2`;
+  const memory = (fields) => ({ id: 'm-1', kind: 'memory', memoryType: 'episode', key, text: 'The importer counts positions.', status: 'active', verificationStatus: 'unverified', createdAt: at, temporal: { validFrom: at, validTo: null },
+    interpretation: { status: 'model_proposed', sourceRef: 'c-1', fieldMapping: [] }, ...fields });
+  const lineOf = (record) => t1Line(record, { ceiling: 2048 }).line;
+  assert.match(lineOf(memory()), /; Memory \(episode\); text "The importer counts positions\."; status active; verification unverified; recorded 2026-05-01/u);
+  assert.match(lineOf(memory({ key: 'importer' })), /Memory \(episode\) "importer"/u);
+  assert.match(lineOf(memory({ temporal: { validFrom: at, validTo: '2026-06-01T00:00:00.000Z' } })), /valid from 2026-05-01T00:00:00\.000Z until 2026-06-01/u);
+  assert.match(lineOf(memory({ interpretation: undefined })), /"(?:ab){32}:2".*valid from 2026-05-01/u, 'a memory saved by hand keeps both');
+});

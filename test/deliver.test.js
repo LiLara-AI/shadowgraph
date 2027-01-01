@@ -384,11 +384,11 @@ test('UserPromptSubmit: a full record delivered as its longer line keeps the rea
   const read = graph.context({ project: 'app', query: 'How should invoice amounts be formatted', compact: true }).relevant.items;
   const full = read.find((item) => item.tier === 'T2' && item.record.supersedes?.length);
   assert.ok(full, 'the linked replacement is too long for the read\'s own line');
-  const { items } = parsed(await run([], { cwd, stdin: hook('UserPromptSubmit', 'How should invoice amounts be formatted'), env: { SHADOWGRAPH_FILE: file } }));
+  const { items, expansion } = parsed(await run([], { cwd, stdin: hook('UserPromptSubmit', 'How should invoice amounts be formatted'), env: { SHADOWGRAPH_FILE: file } }));
   const line = items.find((item) => item.tier === 'T1' && item.expansion.recordId === full.record.id);
   assert.ok(line, 'delivered as its longer line');
   assert.equal(line.expansion.digest, full.expansion.digest, 'the handle names the revision the read names, links included');
-  const { operation, scope, ...handle } = line.expansion;
+  const { scope, ...handle } = { ...expansion.handle, ...line.expansion };
   assert.equal(graph.expand({ ...handle, project: scope.project }).status, 'current');
 });
 
@@ -516,8 +516,9 @@ test('three memories drawn from one long report each carry an excerpt of it, and
   const { items, head, text } = parsed(await run([], { cwd, stdin: hook('UserPromptSubmit', 'why does the export fail on long paths?'), env: { SHADOWGRAPH_FILE: file } }));
   assert.equal(head.delivered, 3, text);
   assert.equal(head.omittedForSize, 0);
+  assert.match(head.modelProposed, /^Model-proposed field interpretation, not verified facts; full source context is required before acting$/);
   for (const item of items) {
-    assert.match(item.line, /^Model-proposed field interpretation, not verified facts; full source context is required before acting; /);
+    assert.equal(item.modelProposed, true);
     assert.match(item.line, /source context excerpt ".*" \(240 of \d+ characters; full text via shadowgraph_expand\)/);
     assert.ok(!item.line.includes(report), 'the whole report is not repeated on every line');
     assert.equal(item.requiresExpansion, true);
@@ -1098,4 +1099,58 @@ test('a long run of cookie: headers redacts in linear time, so hostile content c
   assert.equal(redactText('cookie:'.repeat(30_000)), 'cookie:'.repeat(30_000));
   assert.ok(performance.now() - started < 1000, 'cookie redaction must not be quadratic');
   assert.equal(redactText('"set-cookie": "sid=xyz; Path=/"'), '"set-cookie": [REDACTED]');
+});
+
+test('what every line would repeat is said once, so more of the working set fits, and a line still expands', async (t) => {
+  const { cwd, file } = await workspace(t);
+  const count = 7;
+  await seed(file, (graph) => {
+    for (let index = 0; index < count; index += 1) {
+      const said = `Parser ${index} keeps the empty columns because the importer counts positions.`;
+      graph.addDecision({ project: 'app', title: said, chosen: said });
+    }
+  });
+  const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+  for (const record of snapshot.records) if (record.kind === 'decision') record.interpretation = { status: 'model_proposed', sourceRef: 'capture-1', statedReason: 'the importer counts positions', fieldMapping: [], limitation: 'x',
+    sourceText: `${'Before the choice there was a long report about the import run. '.repeat(6)}${record.chosen} ${'After it came more of the same report. '.repeat(8)}` };
+  await writeFile(file, JSON.stringify(snapshot));
+  const graph = createShadowGraph(); graph.importData(snapshot);
+  for (const [event, prompt] of [['SessionStart'], ['UserPromptSubmit', 'does the parser keep empty columns?']]) {
+    const { items, head, expansion, text } = parsed(await run([], { cwd, stdin: hook(event, prompt), env: { SHADOWGRAPH_FILE: file } }));
+    assert.equal(head.delivered, count, `${event}: ${head.omittedForSize} left out for size`);
+    assert.equal(head.modelProposed, 'Model-proposed field interpretation, not verified facts; full source context is required before acting');
+    assert.equal(text.split('full source context is required').length, 2, 'said once');
+    for (const item of items) {
+      assert.equal(item.modelProposed, true);
+      assert.match(item.line, /^Decision "Parser \d keeps [^"]*"; status proposed; stated reason /u, 'a choice that is its title is given once');
+      assert.deepEqual(Object.keys(item.expansion), ['recordId', 'digest']);
+      const { scope, ...handle } = { ...expansion.handle, ...item.expansion };
+      assert.equal(graph.expand({ ...handle, project: scope.project }).status, 'current');
+    }
+  }
+});
+
+test('a line derived from delivered memory is marked as the model\'s too, and the notice stays said once', async (t) => {
+  const { cwd, file } = await workspace(t);
+  await seed(file, (graph) => graph.addDecision({ project: 'app', title: 'Keep the empty columns', chosen: 'Keep the empty columns' }));
+  const snapshot = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(snapshot.records.find((record) => record.kind === 'decision'), { evidenceIndependence: 'derived_from_delivered_memory', interpretation: { status: 'model_proposed', sourceRef: 'capture-1', fieldMapping: [], limitation: 'x', sourceText: 'Keep the empty columns' } });
+  await writeFile(file, JSON.stringify(snapshot));
+  const { items, text } = parsed(await run([], { cwd, stdin: hook('SessionStart'), env: { SHADOWGRAPH_FILE: file } }));
+  assert.equal(items[0].modelProposed, true);
+  assert.match(items[0].line, /^Derived from delivered memory; not independent corroboration; Decision "Keep the empty columns"; status/u);
+  assert.equal(text.split('full source context is required').length, 2);
+});
+
+test('a record is delivered whole up to the room there is and as its line past it, never left out between', async (t) => {
+  const { cwd, storeDir } = await workspace(t);
+  const tiers = await Promise.all(Array.from({ length: 8 }, async (_, index) => {
+    const size = 2400 + index * 500, file = join(storeDir, `size-${size}.json`);
+    await seed(file, (graph) => graph.addDecision({ project: 'app', title: 'large one', chosen: 'the large choice', assumptions: [`assumed ${'x'.repeat(2100)}`], evidence: [`seen ${'y'.repeat(size - 2100)}`] }));
+    const { head, items } = parsed(await run([], { cwd, stdin: hook('SessionStart'), env: { SHADOWGRAPH_FILE: file } }));
+    assert.deepEqual([head.delivered, head.omittedForSize], [1, 0], `size ${size}`);
+    return items[0].tier;
+  }));
+  assert.deepEqual([tiers[0], tiers.at(-1)], ['T2', 'T1'], 'the sizes cross the room');
+  assert.deepEqual(tiers, [...tiers].sort().reverse());
 });

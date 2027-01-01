@@ -33,6 +33,7 @@ import { CAPTURE_COLLECTIONS, CAPTURE_CONTENT, CAPTURE_ENTRY_TYPES, CAPTURE_EVEN
 import { TRANSCRIPT_ANCHOR_BYTES, TRANSCRIPT_GAP_REASONS, TRANSCRIPT_TRIGGERS, cursorBlock, cursorShape, digest, lastLineEnd, matchKey, statementKey, transcriptEntry, transcriptLines } from './internal/transcript.js';
 import { CREDENTIAL_WITHHELD, captureWithheld, redactText, redactValue, withholdFlagged } from './internal/redaction.js';
 import { provenToolInputSplit } from './internal/tool-material.js';
+import { UNEXTRACTED_STATES, captureBacklog, captureMissed, captureNotes } from './internal/capture-notes.js';
 import { RAW_EXPIRED, RAW_RETENTION_DAYS, captureRawExpired, effectiveCaptureExpiry, hasCaptureRetentionState } from './internal/capture-retention.js';
 import { invalidatedCaptureTokens } from './internal/capture-generation.js';
 import { isToolCall, sessionConversationCaptures, workerReason } from './internal/extraction-session.js';
@@ -90,13 +91,11 @@ const CAUSAL_STATES = Object.freeze(['recorded', 'unknown', 'not_recorded', 'leg
 const OUTCOME_EVIDENCE_STATES = Object.freeze(['observed', 'reported', 'absent', 'not_applicable']);
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const named = (value) => typeof value === 'string' && value.trim() !== '';
-// Capture's admission limits (§22.6.1; the values are the activation's), and
-// the states an item holds until it is understood (§24.1).
+// Capture's admission limits (§22.6.1; the values are the activation's).
 const ADMISSION_LIMITS = Object.freeze(['maxStoreBytes', 'maxQueueDepth', 'maxItemBytes', 'maxItemsPerSession']);
 // What one capture adds to the store besides its material, estimated for the
 // store-bytes limit: the item, its journal entry and its retry value.
 const CAPTURE_ITEM_ALLOWANCE = 6 * 1024;
-const UNEXTRACTED_STATES = Object.freeze(['pending', 'processing', 'failed', 'blocked']);
 // A session keeps its newest transcript gaps and counts the rest.
 const TRANSCRIPT_GAPS_KEPT = 8;
 
@@ -918,7 +917,7 @@ function paginate(items, options, scope, extra = {}) {
 function scopeCompleteness(scope, current = { complete: true }, signals = []) {
   const partial = signals.some((signal) => signal.limitation?.code === 'scoped_coverage');
   const capture = scope.capture ?? null;
-  const backlog = capture ? UNEXTRACTED_STATES.reduce((sum, state) => sum + capture[state], capture.priorSetup ?? 0) : 0;
+  const backlog = captureBacklog(capture);
   const details = [current.limitation?.detail];
   if (scope.state === 'project_unresolved') details.push(scope.grant
     ? 'No project was resolved. The explicit wider grant augmented any permitted origin-owned content; project identity remains unresolved.'
@@ -928,15 +927,7 @@ function scopeCompleteness(scope, current = { complete: true }, signals = []) {
   if (partial) details.push('Some own signals have historical detail outside this scope. Only their identity and lifecycle are shown.');
   if (scope.grantLimitation) details.push(`Wider access was refused (${scope.grantLimitation}); permitted own-scope access is retained.`);
   const scoped = details.length > 1;
-  if (backlog) details.push(`${backlog} captured ${backlog === 1 ? 'item is' : 'items are'} not yet understood in this scope: captured is not stored experience.`);
-  if (capture?.priorSetup) details.push(`${capture.priorSetup} of them ${capture.priorSetup === 1 ? 'was' : 'were'} captured under no or an earlier extraction setup, which the current setup does not extract.`);
-  if (capture?.limited.length) details.push(`Capture is at a limit (${capture.limited.map((entry) => entry.limit).join(', ')}): new material is refused, and nothing accepted is removed.`);
-  const refused = [...new Set((capture?.gaps ?? []).map((entry) => entry.reason).filter((reason) => reason !== RAW_EXPIRED && reason !== PRIOR_SETUP && !TRANSCRIPT_GAP_REASONS.includes(reason)))];
-  const unread = [...new Set((capture?.gaps ?? []).map((entry) => entry.reason).filter((reason) => TRANSCRIPT_GAP_REASONS.includes(reason)))];
-  if (refused.length) details.push(`Capture refused material (${refused.join(', ')}); what it refused is not here.`);
-  if (unread.length) details.push(`Capture did not read part of a session's transcript (${unread.join(', ')}); what it did not read is not here.`);
-  if (capture?.gaps.some((entry) => entry.reason === RAW_EXPIRED)) details.push('Capture raw has reached its retention deadline and is unavailable for re-extraction.');
-  if (capture?.gaps.some((entry) => entry.reason === RAW_EXPIRED && entry.sessions > 0)) details.push('Transcript capture remains blocked for affected sessions because expired Stop material cannot safely reconcile delayed transcript copies; direct hook capture can continue.');
+  details.push(...captureNotes(capture));
   const quarantined = scope.quarantined ?? 0;
   if (quarantined) details.push(`${quarantined} ${quarantined === 1 ? 'item of this scope is' : 'items of this scope are'} withheld as possibly purged; only the owner can release or purge them.`);
   if (scope.restorePending) details.push('A restore has not finished; material it may remove or quarantine is withheld until the next write completes it.');
@@ -947,7 +938,7 @@ function scopeCompleteness(scope, current = { complete: true }, signals = []) {
     ...(capture ? { capture: { ...capture, limited: capture.limited.map((entry) => ({ ...entry })), gaps: capture.gaps.map((entry) => ({ ...entry })) } } : {}),
     ...(quarantined ? { quarantined } : {}),
     ...(partial ? { losslessItems: false } : {}),
-    ...(details.some(Boolean) ? { limitation: { ...current.limitation, code: current.limitation?.code ?? (scoped ? 'scoped_coverage' : backlog ? 'capture_pending' : capture?.limited.length ? 'capture_limited' : refused.length || unread.length || !(quarantined || scope.restorePending) ? 'capture_gap' : quarantined ? 'quarantine_withheld' : 'restore_pending'), detail: details.filter(Boolean).join(' ') } } : {})
+    ...(details.some(Boolean) ? { limitation: { ...current.limitation, code: current.limitation?.code ?? (scoped ? 'scoped_coverage' : backlog ? 'capture_pending' : capture?.limited.length ? 'capture_limited' : captureMissed(capture) || !(quarantined || scope.restorePending) ? 'capture_gap' : quarantined ? 'quarantine_withheld' : 'restore_pending'), detail: details.filter(Boolean).join(' ') } } : {})
   };
 }
 
