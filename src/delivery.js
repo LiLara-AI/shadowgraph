@@ -11,18 +11,20 @@ import { lstat, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { readExtractionAvailability } from './internal/extraction-availability.js';
 import { RAW_RETENTION_DAYS } from './internal/capture-retention.js';
 import { extractionSupersession } from './internal/extraction-supersession.js';
 import { activeCapture, promptRole, storeRepository, userWords } from './capture-hook.js';
 import { spoolDirectory, spoolStatus } from './internal/capture-spool.js';
 import { createShadowGraph, MAX_PAGE_LIMIT, SCHEMA_VERSION } from './shadowgraph.js';
-import { show, t1Line } from './compact-tier.js';
+import { MODEL_PROPOSED, show, t1Line } from './compact-tier.js';
 import { accessContext, discoverWorkspace } from './internal/access-transport.js';
 import { DELIVERY_CAP_BYTES, DELIVERY_FRAME, deliveryEndLine } from './internal/delivery-marker.js';
 import { attachDeletionView, DELETION_PENDING_UNSUPPORTED, DELETION_VIEW, readUnfenced } from './internal/deletion-knowledge.js';
 import { fenceLockPath } from './revision-store.js';
 import { flaggedText, jsonLiterals, redactText, redactValue } from './internal/redaction.js';
+import { captureNotes } from './internal/capture-notes.js';
 import { statementKey } from './internal/transcript.js';
 
 export { DELIVERY_CAP_BYTES, DELIVERY_FRAME, redactText, redactValue };
@@ -66,9 +68,14 @@ function framed(lines) {
 // is JSON with line and paragraph separators, C1 and bidirectional controls
 // escaped, so no delivered text can start a line of its own (AC-043). Items
 // are taken in order while they fit; one that does not is left out whole and
-// the next is tried, and the head counts every one left out (§23 F-4).
+// the next is tried, and the head counts every one left out (§23 F-4). The
+// part of the expansion handle every line shares is said once, in the pointer:
+// a line's whole handle is its own `expansion` with the pointer's `handle`.
 export function assemblePayload({ head, items, capBytes = DELIVERY_CAP_BYTES, redact = redactValue, processing }) {
   const total = head.total ?? items.length;
+  const handles = items.filter((item) => item.tier === 'T1' && item.expansion).map(({ expansion: { recordId, digest, operation, ...shared } }) => shared);
+  const handle = handles.length > 0 && handles.every((shared) => isDeepStrictEqual(shared, handles[0])) ? handles[0] : null;
+  const brief = (item) => (handle && item.tier === 'T1' && item.expansion ? { ...item, expansion: { recordId: item.expansion.recordId, digest: item.expansion.digest } } : item);
   let withheld = 0;
   let examined = 0;
   const render = (kept) => {
@@ -76,7 +83,7 @@ export function assemblePayload({ head, items, capBytes = DELIVERY_CAP_BYTES, re
     const shown = { ...head, complete: head.complete === true && delivered === items.length && withheld === 0, delivered, omitted: total - delivered, omittedForSize: examined - delivered - withheld, withheld, notExamined: items.length - examined };
     return framed([
       DELIVERY_FRAME, `head: ${show(redact(shown))}`, processingLine(processing, redact), ...kept,
-      `expansion: ${show({ operation: 'shadowgraph_expand', notDelivered: total - delivered, fullRead: 'shadowgraph_context' })}`
+      `expansion: ${show({ operation: 'shadowgraph_expand', ...(handle ? { handle: redact(Object.fromEntries(Object.entries(handle).filter(([, value]) => value !== null))) } : {}), notDelivered: total - delivered, fullRead: 'shadowgraph_context' })}`
     ]);
   };
   // The room for items: the cap, less the payload without them, less a margin
@@ -88,7 +95,7 @@ export function assemblePayload({ head, items, capBytes = DELIVERY_CAP_BYTES, re
   for (const [index, item] of items.entries()) {
     if (room < SMALLEST_ITEM_BYTES || index >= MOST_ITEMS_EXAMINED) break;
     examined += 1;
-    const shown = redact(item);
+    const shown = redact(brief(item));
     const line = `item: ${show(shown)}`;
     if (flagged(line, shown)) {
       withheld += 1;
@@ -287,6 +294,9 @@ const SESSION_LINE_CEILING = 2048;
 // what redaction removed; its handle stays the read's own, bound to the record
 // as stored, so expansion finds the very revision.
 const CORRECTED = 'A later message corrects this record (correctedBy); nothing was closed automatically, and the correction is a model interpretation, not verified.';
+// The notice each of the extractor's lines opens with is the head's
+// `modelProposed`, and the line is marked instead.
+const marked = (item, record) => (record.interpretation?.status === 'model_proposed' && item.line.startsWith(`${MODEL_PROPOSED}; `) ? { ...item, line: item.line.slice(MODEL_PROPOSED.length + 2), modelProposed: true } : item);
 function itemOf({ tier, line, record, expansion, temporalEvidence, correctedBy }, records, longer = false, room = Infinity) {
   // A record a correction names without closing it says so beside its state.
   const time = { eventTime: temporalEvidence?.eventTime?.state ?? null, currentState: temporalEvidence?.currentState ? { state: temporalEvidence.currentState.state, basis: temporalEvidence.currentState.basis } : null,
@@ -302,7 +312,7 @@ function itemOf({ tier, line, record, expansion, temporalEvidence, correctedBy }
     // declaring what it leaves out, rather than not at all.
     if (bound.expansion.digest === expansion.digest && (whole || bytes(`item: ${show(redactValue({ tier, record, ...time }))}`) >= room)) {
       const omitted = rendered.decisiveOmitted;
-      return { tier: 'T1', line: rendered.line, claimClass: bound.claimClass, requiresExpansion: bound.requiresExpansion || !whole, ...(omitted.length ? { omitted } : {}), ...time, expansion };
+      return marked({ tier: 'T1', line: rendered.line, claimClass: bound.claimClass, requiresExpansion: bound.requiresExpansion || !whole, ...(omitted.length ? { omitted } : {}), ...time, expansion }, record);
     }
   }
   if (tier !== 'T1') return { tier, record, ...time };
@@ -316,7 +326,7 @@ function itemOf({ tier, line, record, expansion, temporalEvidence, correctedBy }
     visible: (id) => (Array.isArray(line.status?.supersededBy) ? line.status.supersededBy : [line.status?.supersededBy]).includes(id)
   });
   const omitted = rendered.decisiveOmitted;
-  return { tier, line: rendered.line, claimClass: line.claimClass, requiresExpansion: line.requiresExpansion || omitted.length > 0, ...(omitted.length ? { omitted } : {}), ...time, expansion: line.expansion };
+  return marked({ tier, line: rendered.line, claimClass: line.claimClass, requiresExpansion: line.requiresExpansion || omitted.length > 0, ...(omitted.length ? { omitted } : {}), ...time, expansion: line.expansion }, full);
 }
 
 // No prompt at SessionStart: the working set, newest first within each kind and
@@ -382,6 +392,13 @@ function emptyReason(capturing, extracting, status) {
   const waiting = (status?.pending ?? 0) + (status?.processing ?? 0);
   if (extracting && waiting) return { code: 'extraction_pending', detail: `No memory is delivered yet because ${waiting} captured item${waiting === 1 ? ' of this project is' : 's of this project are'} not yet processed by extraction; the worker runs after each session's Stop, and \`shadowgraph extract --status\` shows the queue.` };
   return null;
+}
+// The read says in words what the `processing:` line below the head says in
+// counts and codes; the room goes to records instead.
+function withoutCaptureNotes(limitation, capture) {
+  const notes = captureNotes(capture);
+  if (!limitation || notes.length === 0) return limitation;
+  return { ...limitation, detail: [notes.reduce((detail, note) => detail.replace(note, ''), limitation.detail).replace(/ {2,}/gu, ' ').trim(), 'What capture has not read or has missed is in `processing`.'].filter(Boolean).join(' ') };
 }
 const NOT_ASSESSED = { code: 'relevance_not_assessed', detail: `No prompt has been given yet, so relevance was not assessed: the working set follows, newest first and mixed by kind among its first ${MAX_PAGE_LIMIT} records (current decisions, failed and reusable attempts, then stale facts, a correction after the record it corrects, and a repeat of another listed record last), as far as the payload cap allows. The semantic signal is unavailable on this path.` };
 
@@ -468,12 +485,13 @@ export async function runDeliver({ args = [], readInput = () => '', file, storag
     const records = new Map([...canonical].map(([id, record]) => [id, extractionSupersession(record, canonical, exported.relations)]));
     const head = {
       trigger, store: 'available', scope: relevant.scope, complete: relevant.complete,
-      limitation: unresolved ? PROJECT_UNRESOLVED : session ? (relevant.total === 0 && !relevant.quarantined && emptyReason(capturing && !refusal, extractionAvailability.active, relevant.capture)) || NOT_ASSESSED : relevant.limitation ?? null,
+      limitation: unresolved ? PROJECT_UNRESOLVED : session ? (relevant.total === 0 && !relevant.quarantined && emptyReason(capturing && !refusal, extractionAvailability.active, relevant.capture)) || NOT_ASSESSED : withoutCaptureNotes(relevant.limitation, relevant.capture) ?? null,
       // What deletion records withhold from this scope as possibly purged,
       // counted as every read counts it (PR-37c design §9.3): the session
       // start's own limitation leaves the read's detail out, never the count.
       ...(relevant.quarantined ? { quarantined: relevant.quarantined } : {}),
       relevance: session ? 'not_assessed' : 'established',
+      ...(relevant.items.some((item) => (item.record ?? records.get(item.line?.recordId))?.interpretation?.status === 'model_proposed') ? { modelProposed: MODEL_PROPOSED } : {}),
       total: relevant.total, hasMore: relevant.hasMore, limitSource: relevant.limitSource, byKind: relevant.byKind,
       temporal: { eventTimeUnknown: relevant.temporal.eventTimeUnknown, recordingOrderOnly: relevant.temporal.recordingOrderOnly },
       // The host version recorded at activation; one other than the verified

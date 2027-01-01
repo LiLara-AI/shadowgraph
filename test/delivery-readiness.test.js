@@ -62,7 +62,7 @@ function deliver(w, event, prompt, args = ['--hook']) {
       const text = JSON.parse(stdout).hookSpecificOutput.additionalContext;
       const lines = text.split('\n');
       const field = (name) => JSON.parse(lines.find((line) => line.startsWith(`${name}: `)).slice(name.length + 2));
-      done({ text, head: field('head'), processing: field('processing'), items: lines.filter((line) => line.startsWith('item: ')).map((line) => JSON.parse(line.slice(6))) });
+      done({ text, head: field('head'), processing: field('processing'), expansion: field('expansion'), items: lines.filter((line) => line.startsWith('item: ')).map((line) => JSON.parse(line.slice(6))) });
     });
     child.stdin.end(JSON.stringify({ session_id: 's-1', hook_event_name: event, ...(prompt === undefined ? {} : { prompt }) }));
   });
@@ -150,13 +150,13 @@ const asLine = (item, record) => {
 test('SessionStart: a record too large for the payload is delivered as its line, the omitted part declared', async (t) => {
   const { w, graph, record } = await longDecision(t);
   await activate(w);
-  const { head, items } = await deliver(w, 'SessionStart');
+  const { head, items, expansion } = await deliver(w, 'SessionStart');
   assert.deepEqual([head.total, head.delivered, head.omittedForSize], [1, 1, 0]);
   asLine(items[0], record);
   // The line names the revision the read's own handle names, and expands as current.
   const [read] = graph.context({ project: 'app', query: '', compact: true, limit: 1000 }).relevant.items;
   assert.equal(items[0].expansion.digest, read.expansion.digest);
-  const { operation, scope, ...handle } = items[0].expansion;
+  const { scope, ...handle } = { ...expansion.handle, ...items[0].expansion };
   assert.equal(graph.expand({ ...handle, project: scope.project }).status, 'current');
 });
 
