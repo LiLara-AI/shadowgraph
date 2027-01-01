@@ -77,7 +77,7 @@ if (update) {
   if (!/^[0-9a-f]{40}$/u.test(current ?? '')) throw new Error(`update_requires_active_setup (${home})`);
   const within = (older, newer) => git('merge-base', '--is-ancestor', older, newer).then(() => true, () => false);
   if (!await within(commit, 'refs/remotes/origin/main')) throw new Error(`update_not_published (${commit} is not on the published main branch)`);
-  if (!await within(current, commit)) throw new Error(`update_not_newer (${commit} does not follow ${current}, the version in service)`);
+  if (!await within(current, commit)) throw new Error(`update_not_newer (${commit} does not follow ${current}, the version in service, or this checkout does not hold that version)`);
 }
 
 let result;

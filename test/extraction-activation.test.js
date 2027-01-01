@@ -508,6 +508,7 @@ async function updatable(t) {
     for (const group of Object.values(template.hooks).flat()) for (const handler of group.hooks) handler.command = runtimeHookCommand(from.path, undefined, kind);
     hooks = withShadowGraphHooks(hooks, template, kind);
   }
+  hooks.hooks.SessionStart[0].hooks[0].timeout = 30;
   await writeFile(settings, JSON.stringify(hooks));
   f.record.capabilities.capture = { ...f.record.capabilities.capture, settings, coverage: { projects: 'all', exclude: ['private'] } };
   f.record.capabilities.delivery = { state: 'active', store: f.extraction.store, runtime: from, settings, sharing: { mode: 'selected', projects: ['p'], accessId: 'grant' } };
@@ -541,6 +542,7 @@ test('an update moves every active capability and hook to the new build and keep
   const next = (await pinnedRuntime(f.to)).path;
   assert.ok(commands.includes('mine'));
   assert.deepEqual([...new Set(commands.filter(command => command !== 'mine'))].sort(), ['capture', 'deliver'].map(kind => runtimeHookCommand(next, undefined, kind)).sort());
+  assert.equal(JSON.parse(await readFile(f.settings, 'utf8')).hooks.SessionStart[0].hooks[0].timeout, 30, 'the handler stays as the user set it');
   const again = await f.files();
   assert.equal((await updateActivation({ env: f.env, runtime: f.to })).changed, false);
   assert.deepEqual(await f.files(), again);
@@ -558,6 +560,7 @@ test('an update that needs more than was approved, or finds the setup changed, w
   await refuse(/update_requires_new_approval/, c => { c.capture.consentVersion = 0; });
   await refuse(/update_requires_new_approval/, (c, s) => { delete s.hooks.PostToolUse; }); // the build would listen to more than is installed
   await refuse(/update_hooks_run_another_runtime/, (c, s) => { s.hooks.SessionStart[0].hooks[0].command = '"node" "C:/shadowgraph-other/src/cli.js" deliver --hook'; });
+  await refuse(/update_requires_new_approval/, c => { c.extraction.executor.hostValidation = { runtimeCommit: 'a'.repeat(40) }; });
   await refuse(/update_requires_active_setup/, c => { for (const value of Object.values(c)) value.state = 'deactivated'; });
   await refuse(/update_setup_mixed/, c => { c.delivery.runtime = { ...c.delivery.runtime, commit: 'c'.repeat(40) }; });
   // A record the new build would not run is put back, hooks included.
@@ -575,4 +578,21 @@ test('an update leaves a capability the owner turned off turned off', async t =>
   const { capabilities } = JSON.parse(await readFile(f.file, 'utf8'));
   assert.deepEqual([capabilities.extraction.state, capabilities.extraction.runtime.commit, capabilities.capture.runtime.commit], ['deactivated', 'a'.repeat(40), 'd'.repeat(40)]);
   assert.equal(await activeExtraction(f.env), null);
+});
+test('with capture off and extraction still on, an update moves both delivery and extraction, so capture can be turned on again', async t => {
+  const f = await updatable(t), { updateActivation, deactivateCapture } = await activation();
+  await deactivateCapture({ env: f.env });
+  assert.deepEqual((await updateActivation({ env: f.env, runtime: f.to })).capabilities.sort(), ['delivery', 'extraction']);
+  const { capabilities } = JSON.parse(await readFile(f.file, 'utf8'));
+  assert.deepEqual([capabilities.delivery, capabilities.extraction].map(value => value.runtime.commit), ['d'.repeat(40), 'd'.repeat(40)]);
+  assert.equal(capabilities.capture.state, 'deactivated');
+});
+test('an update interrupted after the hooks moved is finished by running it again', async t => {
+  const f = await updatable(t), { updateActivation } = await activation(), [record] = await f.files();
+  await updateActivation({ env: f.env, runtime: f.to });
+  const moved = (await f.files())[1];
+  await writeFile(f.file, record);
+  assert.equal((await updateActivation({ env: f.env, runtime: f.to })).changed, true);
+  assert.equal(JSON.parse(await readFile(f.file, 'utf8')).capabilities.capture.runtime.commit, 'd'.repeat(40));
+  assert.deepEqual(JSON.parse((await f.files())[1]), JSON.parse(moved));
 });

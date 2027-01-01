@@ -393,19 +393,22 @@ export async function updateActivation({ env = process.env, runtime, surface = '
   if (!pinned.captureLifecycle || !pinned.captures || !pinned.extraction) throw new Error(`update_runtime_cannot_serve (${pinned.path})`);
   const unapproved = active.filter(([, value]) => (value.consentVersion ?? 1) < CONSENT_VERSION).map(([name]) => name);
   if (unapproved.length > 0) throw new Error(`update_requires_new_approval (this build does more than was approved for ${unapproved.join(', ')}: activate it at a terminal)`);
+  // Its host validation names the build it was made on.
+  if (record.capabilities.extraction?.state === 'active' && record.capabilities.extraction.executor?.hostValidation) throw new Error('update_requires_new_approval (extraction was activated with a host validation of the earlier build: validate this one, then activate it at a terminal)');
   const { text: settingsText, settings, next: nextSettings } = await repinnedSettings(settingsFile, from.path, pinned.path);
   const at = new Date().toISOString();
   const next = { ...record,
     capabilities: { ...record.capabilities, ...Object.fromEntries(active.map(([name, value]) => [name, { ...value, runtime: pinned, updatedAt: at }])) },
     history: [...(Array.isArray(record.history) ? record.history : []), ...active.map(([capability]) => ({ at, capability, state: 'active', change: 'update', surface, fromCommit: from.commit, runtimeCommit: pinned.commit }))] };
   const { activeExtraction } = await import('./internal/extraction-state.js');
-  const readers = { delivery: activeDelivery, capture: activeCapture, extraction: activeExtraction };
+  // Extraction reads what capture writes, so with capture off it does not run on any build.
+  const readers = { delivery: activeDelivery, capture: activeCapture, ...(record.capabilities.capture?.state === 'active' ? { extraction: activeExtraction } : {}) };
   return createDestinationFence(path).run(async () => {
     if (await readText(path) !== text || await readText(settingsFile) !== settingsText) throw new Error('update_setup_changed_meanwhile');
     try {
       if (settings) await writeJsonAtomically(settingsFile, nextSettings);
       await writeJsonAtomically(path, next);
-      for (const [name] of active) if (!await readers[name](env)) throw new Error(`update_not_accepted (the new build does not run the ${name} setup as recorded; the earlier build stays in service)`);
+      for (const [name] of active) if (readers[name] && !await readers[name](env)) throw new Error(`update_not_accepted (the new build does not run the ${name} setup as recorded; the earlier build stays in service)`);
     } catch (error) {
       await writeJsonAtomically(path, record);
       if (settings) await writeJsonAtomically(settingsFile, settings);
