@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { createStorage } from '../storage.js';
-import { createShadowGraph } from '../shadowgraph.js';
+import { createShadowGraph, MAX_PAGE_LIMIT } from '../shadowgraph.js';
 import { extractionModel, QUOTED_RECIPE, CODEX_PROMPT_VERSION, CODEX_OUTPUT_SCHEMA_VERSION, TURN_PROMPT_VERSION, TURN_OUTPUT_SCHEMA_VERSION } from './extraction-contract.js';
 import { sameExtractionBinding, validExtractionBinding } from './extraction-provenance.js';
 import { isValidIsoInstant } from '../fact-validity.js';
@@ -63,13 +63,45 @@ function heldForTurn(live, item, options, at) {
   return (['pending', 'processing'].includes(stop.state) && typeof report === 'string' && extractionText(report).trim() !== '') || readInTurn(stop, item);
 }
 export function extractionRequest(item, text, options, { turn, correctionCandidates = [] } = {}) {
-  return turn ? { prompt: turnPrompt(item, text), schema: TURN_EXTRACTION_SCHEMA }
+  return turn ? { prompt: turnPrompt(item, text, correctionCandidates), schema: TURN_EXTRACTION_SCHEMA }
     : { prompt: extractionPrompt(item, text, { ...options, correctionCandidates }), schema: extractionSchema(options.provider, options.recipe) };
 }
 // A correction is offered at most this many earlier decisions, the most
 // relevant of those it may name, found among this many records of the read.
 const MAX_CORRECTION_CANDIDATES = 4;
 const CANDIDATE_READ = 50;
+// A turn may make untrue anything this setup recorded, so it is offered more,
+// each a short statement, in a bounded share of the prompt. The read puts every
+// decision before the first memory, so each kind has places of its own.
+const MAX_TURN_CANDIDATES = { decision: 8, memory: 4 }, TURN_CANDIDATE_CHARS = 600, TURN_CANDIDATES_BYTES = 12000;
+// The earlier records a source may correct. A user's message: only this
+// setup's independently sourced user decisions, a decision or a user's decision
+// kept verbatim as a memory (its whole message is its prior wording). A turn:
+// any current decision or memory this setup extracted, since its correction is
+// only linked, never applied. No historical/foreign/private cross-project
+// material enters this route. The read is filtered before it is cut to the
+// candidates offered: records from another setup, or not a user's, can share
+// more words with the correction and would otherwise fill the places (live
+// proof run 3, case Cx2).
+function candidatesFor(graph, live, item, text, options, turn) {
+  if (!quotedRecipe(options.provider, options.recipe) || (item.source?.role !== 'user' && !turn)) return [];
+  const sameSetup = source => !options.extractionBinding || sameExtractionBinding(source.observation?.extractionBinding, options.extractionBinding);
+  const found = graph.context({ project: item.project, query: text, limit: turn ? MAX_PAGE_LIMIT : CANDIDATE_READ, compact: false }).relevant.items.flatMap(({ record, correctedBy }) => {
+    const source = live.records.find(value => value.id === record?.captureRef), original = live.records.find(value => value.id === record?.id);
+    // A sentence the model selected from a message is no decision kept verbatim.
+    const prior = record?.kind === 'decision' ? record.chosen : record?.kind === 'memory' && record.status === 'active' && (turn || !record.interpretation) ? record.text : null;
+    if (typeof prior !== 'string' || !prior || !original || !source || record.memoryDependencies?.length || ['superseded', 'archived', 'abandoned', 'stale'].includes(record.status)) return [];
+    // Already corrected by another turn: said. By this one, read again: asked again.
+    const settled = (correctedBy ?? []).some(id => live.records.find(value => value.id === id)?.captureRef !== item.id);
+    if (turn ? settled || prior.length > TURN_CANDIDATE_CHARS || !sameSetup(source)
+      : source.source?.role !== 'user' || !sameExtractionBinding(source.observation?.extractionBinding, options.extractionBinding)) return [];
+    return [{ kind: record.kind, candidate: { recordId: record.id, priorChosen: prior, expectedHash: digest(JSON.stringify(original)) } }];
+  });
+  if (!turn) return found.slice(0, MAX_CORRECTION_CANDIDATES).map(({ candidate }) => candidate);
+  let room = TURN_CANDIDATES_BYTES;
+  return ['decision', 'memory'].flatMap(kind => found.filter(entry => entry.kind === kind).slice(0, MAX_TURN_CANDIDATES[kind]))
+    .map(({ candidate }) => candidate).filter(({ recordId, priorChosen }) => (room -= Buffer.byteLength(JSON.stringify([recordId, priorChosen]))) >= 0);
+}
 // Tool calls one scope sets aside in one transaction; the rest wait for the next round.
 const SET_ASIDE_BATCH = 64;
 const newLease = (options, at) => {
@@ -153,24 +185,7 @@ export async function claimCapture(options) {
       const lease = newLease(options, at), selected = { ...item, lease };
       if (claimAuthorityInvalid(selected, live, at)) continue;
       const generation = effectiveGeneration(selected, ledger, live, at);
-      // Only this setup's independently sourced user decisions can be considered:
-      // a decision, or a user's decision kept verbatim as a memory (its whole
-      // message is its prior wording). No historical/foreign/private
-      // cross-project material enters this route. The read is filtered before it
-      // is cut to the candidates offered: records from another setup, or not a
-      // user's, can share more words with the correction and would otherwise
-      // fill the places (live proof run 3, case Cx2).
-      const correctionCandidates = quotedRecipe(options.provider, options.recipe) && item.source?.role === 'user'
-        ? graph.context({ project: item.project, query: text, limit: CANDIDATE_READ, compact: false }).relevant.items.flatMap(({ record }) => {
-          const sourceCapture = live.records.find(value => value.id === record?.captureRef);
-          const original = live.records.find(value => value.id === record?.id);
-          // A sentence the model selected from a message is no decision kept verbatim.
-          const prior = record?.kind === 'decision' ? record.chosen : record?.kind === 'memory' && record.status === 'active' && !record.interpretation ? record.text : null;
-          return typeof prior === 'string' && prior && original && !record.memoryDependencies?.length
-            && !['superseded', 'archived', 'abandoned', 'stale'].includes(record.status)
-            && sourceCapture?.source?.role === 'user' && sameExtractionBinding(sourceCapture.observation?.extractionBinding, options.extractionBinding)
-            ? [{ recordId: record.id, priorChosen: prior, expectedHash: digest(JSON.stringify(original)) }] : [];
-        }).slice(0, MAX_CORRECTION_CANDIDATES) : [];
+      const correctionCandidates = candidatesFor(graph, live, item, text, options, turn);
       options.beforeClaim?.({ inputBytes: Buffer.byteLength(extractionRequest(item, text, options, { turn, correctionCandidates }).prompt), journalEntries: conversation });
       const claimed = privilegedClaimCapture(graph, { id: item.id, project: options.project, originId: options.originId, lease });
       if (!claimed) continue;

@@ -2282,8 +2282,9 @@ export function createShadowGraph(options = {}) {
   function repeatedRecord(item, proposed) {
     const said = statementOf(proposed.values), { owns } = captureOwner(item);
     if (item.source.role !== 'assistant' || typeof said !== 'string') return undefined;
-    const key = statementKey(said);
-    return [...records.values()].find(record => owns(record) && record.captureRef !== item.id && !record.memoryDependencies?.length
+    // Said again after something corrected it, a statement is a new choice, not an echo.
+    const key = statementKey(said), corrections = correctionsWithin(() => true);
+    return [...records.values()].find(record => owns(record) && !corrections(record.id).correctedBy && record.captureRef !== item.id && !record.memoryDependencies?.length
       && !['superseded', 'invalidated', 'archived', 'abandoned', 'stale'].includes(record.status)
       && compareInstants(record.createdAt, item.observedAt) < 0 && typeof statementOf(record) === 'string' && statementKey(statementOf(record)) === key);
   }
@@ -2364,6 +2365,14 @@ export function createShadowGraph(options = {}) {
         && (previousDecision?.kind === 'decision' || verbatimDecision) && captureOwner(item).owns(previousDecision)
         && !['superseded', 'archived', 'abandoned', 'stale'].includes(previousDecision.status)
         && createHash('sha256').update(JSON.stringify(previousDecision)).digest('hex') === correction.expectedHash;
+      // What a turn makes untrue is the model's reading of a whole turn: linked, nothing closed.
+      const untrue = input.receipt.promptVersion === TURN_PROMPT_VERSION && correction && ['decision', 'memory'].includes(proposed.kind) ? [correction, ...(correction.also ?? [])].filter(({ recordId, expectedHash }) => {
+        const old = records.get(recordId);
+        return old && captureOwner(item).owns(old) && (old.kind === 'memory' ? old.status === 'active' : old.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(old.status))
+          && createHash('sha256').update(JSON.stringify(old)).digest('hex') === expectedHash;
+      }).map(({ recordId }) => recordId) : [];
+      if (untrue.length) fields.correction = { status: 'model_proposed', recordId: untrue[0], ...(untrue.length > 1 ? { alsoCorrects: untrue.slice(1) } : {}), sourceRef: item.id, statement: correction.statement, applied: false,
+        limitation: 'The model read one turn of work as making the earlier record untrue, so nothing is closed: that record stays current, marked as corrected by this one. The relationship is not independently verified.' };
       if (applyCorrection) fields.correction = { status: 'model_proposed', recordId: correction.recordId,
         sourceRef: item.id, statement: correction.statement,
         ...(verbatimDecision || verbatimCorrection ? { applied: false } : {}),
@@ -6395,14 +6404,25 @@ export function createShadowGraph(options = {}) {
 
   // A record a user's correction names, not applied (completeExtraction),
   // stays current; a read and an expansion name the records, in their scope,
-  // that correct it, beside the record and outside its digest.
+  // that correct it, beside the record and outside its digest. A correcting
+  // record that was itself replaced hands the correction to its replacement: a
+  // newer choice does not make the first one true again. One withdrawn with
+  // nothing in its place (deleted, abandoned) corrects nothing any more.
   function correctionsWithin(reach) {
     const correctedBy = new Map();
+    const standing = (record, seen = new Set()) => {
+      if (!record || seen.has(record.id)) return [];
+      seen.add(record.id);
+      if (record.kind === 'memory' ? record.status === 'active' : record.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(record.status)) return [record.id];
+      return record.status === 'superseded' ? [record.supersededBy].flat().flatMap((id) => standing(records.get(id), seen)) : [];
+    };
     for (const record of records.values()) {
-      const standing = record.kind === 'memory' ? record.status === 'active'
-        : record.kind === 'decision' && CURRENT_DECISION_STATUSES.includes(record.status);
-      const target = standing && record.correction?.applied === false && reach(record.id) ? record.correction.recordId : null;
-      if (target) correctedBy.set(target, [...(correctedBy.get(target) ?? []), record.id].sort());
+      if (record.correction?.applied !== false) continue;
+      const by = standing(record).filter((id) => reach(id));
+      for (const target of [record.correction.recordId, ...(record.correction.alsoCorrects ?? [])]) {
+        const known = by.filter((id) => id !== target);
+        if (known.length) correctedBy.set(target, [...new Set([...(correctedBy.get(target) ?? []), ...known])].sort());
+      }
     }
     return (id) => (correctedBy.has(id) ? { correctedBy: correctedBy.get(id) } : {});
   }
