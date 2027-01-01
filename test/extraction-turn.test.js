@@ -566,7 +566,7 @@ async function reversingTurn(t) {
   const claim = await claimCapture(f.options);
   assert.equal(claim.id, stop.id);
   const commit = async (correction, list = [['chosen', kept]], kind = 'decision') => {
-    const result = await commitCapture(f.options, claim, { status: 'success', value: { records: list ? [{ kind, fields: fields(claim.id, list) }] : [], corrections: [correction] }, receipt: { invocationStarted: true, model: claim.model } });
+    const result = await commitCapture(f.options, claim, { status: 'success', value: { records: list ? [{ kind, fields: fields(claim.id, list) }] : [], earlier: [JSON.parse(JSON.stringify({ now: 'changed', ...correction }))] }, receipt: { invocationStarted: true, model: claim.model } });
     assert.equal(result.status, 'committed');
     const data = await f.read();
     return { data, old: data.records.find(record => record.id === first.id), made: data.records.filter(record => record.captureRef === claim.id) };
@@ -596,13 +596,20 @@ test('a change no record of the turn states is kept as its own sentence, which c
     assert.ok(made.every(record => record.kind !== 'attempt' || !record.correction), 'an attempt corrects nothing');
   }
 });
-test('a correction that names no offered record, or quotes nothing the work said, is left out and its turn\'s record kept', async t => {
-  for (const correction of [{ recordId: 'decision_unknown' }, { statement: 'The old rule is gone.' }, { statement: 'Large files got slow.' }, { statement: 'keeps the filter' }]) {
+test('an answer that names no offered record, quotes nothing the work said, or calls it still true corrects nothing, and the turn\'s record is kept', async t => {
+  for (const correction of [{ recordId: 'decision_unknown' }, { statement: 'The old rule is gone.' }, { statement: 'Large files got slow.' }, { statement: undefined }, { now: 'still_true' }, { now: 'not_touched' }]) {
     const { first, commit } = await reversingTurn(t);
     const { made, data } = await commit({ recordId: first.id, statement: reversal, ...correction });
     assert.deepEqual(made.map(record => record.chosen), [kept], JSON.stringify(correction));
     assert.ok(!data.records.some(record => record.correction));
   }
+});
+test('the turn reader is asked about every earlier record it is offered, and about none when there is none', async t => {
+  const { first, claim } = await reversingTurn(t);
+  const asked = extractionRequest(claim.item, claim.text, quoted, claim).prompt, bare = extractionRequest(claim.item, claim.text, quoted, { ...claim, correctionCandidates: [] }).prompt;
+  assert.match(asked, /one entry for every one of them/u);
+  assert.ok(asked.includes(first.id) && !bare.includes('earlierRecords'));
+  assert.equal(Object.keys(TURN_EXTRACTION_SCHEMA.properties)[0], 'earlier', 'answered before the records are written');
 });
 test('a mark outlives its correcting record when that one is replaced, and goes when it is withdrawn', async t => {
   const correctorsOf = (data, id) => {
@@ -621,12 +628,32 @@ test('a mark outlives its correcting record when that one is replaced, and goes 
   Object.assign(data.records.find(record => record.id === second.id), { status: 'abandoned', supersededBy: null });
   assert.equal(correctorsOf(data, first.id), undefined);
 });
+test('an empty statement, or an answer given twice, does not cost the turn its records', () => {
+  const item = { id: 'capture_extra', observedAt: START, source: { role: 'assistant' } }, correctionCandidates = [{ recordId: 'a', priorChosen: 'Retries stop after three attempts.', expectedHash: 'x' }];
+  const earlier = Array.from({ length: 13 }, () => ({ recordId: 'a', now: 'not_touched', statement: '' })).concat({ recordId: 'a', now: 'changed', statement: '' });
+  const { records } = prepareExtraction(item, '[user asked]\nGo on.\n\n[assistant reported at the end of the turn]\nThe parser skips empty rows.',
+    { earlier, records: [{ kind: 'memory', fields: fields(item.id, [['text', 'The parser skips empty rows.']]) }] }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates });
+  assert.deepEqual(records.map(({ values, correction }) => [values.text, correction]), [['The parser skips empty rows.', undefined]]);
+});
+test('a part of a sentence stands for its whole sentence when it shows a change', () => {
+  const item = { id: 'capture_part', observedAt: START, source: { role: 'assistant' } }, correctionCandidates = [{ recordId: 'a', priorChosen: 'Retries stop after three attempts.', expectedHash: 'x' }];
+  const linked = (line, statement) => prepareExtraction(item, `[user asked]\nGo on.\n\n[assistant reported at the end of the turn]\nAll done.\n${line}\nThe docs follow.`,
+    { records: [], earlier: [{ recordId: 'a', now: 'changed', statement }] }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates }).records.map(({ values, correction }) => [values.text, correction.recordId, correction.statement]);
+  const said = 'they now get five attempts before they are marked failed.';
+  // The label before it negates something, so the part alone is no whole statement.
+  assert.deepEqual(linked(`- **Jobs that fail:** ${said}`, said), [[`**Jobs that fail:** ${said}`, 'a', `**Jobs that fail:** ${said}`]]);
+  assert.deepEqual(linked('We checked. After the change, jobs get five attempts, not three. Good.', 'jobs get five attempts'), [['After the change, jobs get five attempts, not three.', 'a', 'After the change, jobs get five attempts, not three.']]);
+  // Left out when the sentence is not sure to be the one meant, or to say what it says.
+  for (const [line, part] of [['The docs say five attempts are planned. Jobs now get five attempts.', 'five attempts'], ['Jobs get five now.', 'five now'],
+    ['We did not adopt the idea that, e.g. jobs get five attempts now.', 'jobs get five attempts'], [`${'x, '.repeat(300)}jobs get five attempts`, 'jobs get five attempts'],
+    ['[tool 7] Bash ok: grep -r "jobs get five attempts" notes', 'jobs get five attempts']]) assert.deepEqual(linked(line, part), [], line.slice(0, 60));
+});
 test('one sentence that ends two records is kept once and marks both', () => {
   const both = 'One parser replaces both the filter step and the split step.', item = { id: 'capture_both', observedAt: START, source: { role: 'assistant' } };
   const text = `[user asked]\nTidy the import.\n\n[assistant reported at the end of the turn]\n${both}`;
   const correctionCandidates = ['a', 'b'].map(id => ({ recordId: id, priorChosen: `step ${id}`, expectedHash: id }));
-  const corrections = [...correctionCandidates, correctionCandidates[0]].map(({ recordId }) => ({ recordId, statement: both }));
-  const { records } = prepareExtraction(item, text, { records: [], corrections }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates });
+  const earlier = [...correctionCandidates, correctionCandidates[0]].map(({ recordId }) => ({ recordId, now: 'changed', statement: both }));
+  const { records } = prepareExtraction(item, text, { records: [], earlier }, { ...quoted, turn: { memberRefs: [] }, correctionCandidates });
   assert.deepEqual(records.map(({ values, correction }) => [values.text, correction.recordId, correction.also.map(link => link.recordId)]), [[both, 'a', ['b']]]);
   assert.match(t1Line({ id: 'm', kind: 'memory', text: both, correction: { status: 'model_proposed', recordId: 'a', alsoCorrects: ['b'], applied: false, statement: both } }, { ceiling: 4096 }).line, /corrects "a", "b", which/);
 });
