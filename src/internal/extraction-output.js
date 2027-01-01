@@ -145,7 +145,7 @@ const WORD = /[\p{L}\p{N}]/u;
 function wholeStatement(source, start, end) {
   const before = source.slice(0, start), after = source.slice(end);
   const prefix = before.slice(Math.max(before.lastIndexOf('\n'), ...[...before.matchAll(/[.!?][*_`"')\]]*\s/gu)].map(match => match.index + match[0].length - 1)) + 1);
-  const closed = /[.!?][*_`"')\]]*$/u.test(source.slice(start, end)) && (!after || /^\s/u.test(after));
+  const closed = /[.!?][*_`"')\]]*$/u.test(source.slice(start, end)) && /^[*_]*(?:\s|$)/u.test(after);
   const stop = after.search(/\n|[.!?][*_`"')\]]*(?:\s|$)/u);
   const suffix = closed ? '' : stop < 0 ? after : after.slice(0, stop);
   return !WORD.test(suffix) && (!WORD.test(prefix) || (/:[^\p{L}\p{N}]*$/u.test(prefix) && !negationsIn(prefix).length));
