@@ -12,8 +12,8 @@ import { lstat, readFile, rename } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { CAPTURE_LIMITS, activeCapture, expireCaptureStore, storeRepository } from './capture-hook.js';
-import { activationFile, DELIVERY_CAP_BYTES, DELIVERY_DEADLINE_MS, readStoreForDelivery } from './delivery.js';
-import { defaultSettingsPath, HOOK_TEMPLATE_URL, installedHandlers, pinnedRuntime, runtimeHookCommand } from './host-hooks.js';
+import { activationFile, activeDelivery, DELIVERY_CAP_BYTES, DELIVERY_DEADLINE_MS, readStoreForDelivery } from './delivery.js';
+import { defaultSettingsPath, HOOK_TEMPLATE_URL, installedHandlers, pinnedRuntime, repinnedSettings, runtimeHookCommand } from './host-hooks.js';
 import { confirmOwnerAction } from './internal/owner-confirmation.js';
 import { credentialLiteralIn } from './internal/credential-literal.js';
 import { DELETION_VIEW } from './internal/deletion-knowledge.js';
@@ -23,6 +23,11 @@ import { HOST_VALIDATION_CHECKS, HOST_VALIDATION_KIND, hostProfileFor } from './
 
 export const COVERAGE_MANIFEST_URL = new URL('../integrations/claude-code.coverage.json', import.meta.url);
 const RECORD_VERSION = 1;
+// What the owner's `confirm` covers. Raise it in any build that captures, sends
+// or shares more than the one before, or runs extraction under another
+// configuration profile: an update to it then asks the owner again. A record
+// without one was approved under version 1.
+export const CONSENT_VERSION = 1;
 const run = promisify(execFile);
 
 async function recordAt(env) {
@@ -132,7 +137,7 @@ export async function activateDelivery({ env = process.env, evidence, store, sto
   sharedWith(record?.capabilities?.extraction, 'extraction', storeFile, storage, pinned);
   const at = new Date().toISOString();
   const delivery = {
-    state: 'active', changedAt: at, evidence,
+    state: 'active', changedAt: at, evidence, consentVersion: CONSENT_VERSION,
     store: { file: storeFile, storage },
     host: { name: 'claude-code', version, verifiedVersion, verified: version === verifiedVersion },
     deadlineMs: DELIVERY_DEADLINE_MS, capBytes: DELIVERY_CAP_BYTES, hookTimeoutSeconds: template.hooks.SessionStart[0].hooks[0].timeout,
@@ -196,7 +201,7 @@ export async function activateCapture({ env = process.env, evidence, store, stor
   const kept = [record?.capabilities?.capture?.originId, ...history.filter((entry) => entry?.capability === 'capture').map((entry) => entry.originId).reverse()];
   const at = new Date().toISOString();
   const capture = {
-    state: 'active', changedAt: at, evidence,
+    state: 'active', changedAt: at, evidence, consentVersion: CONSENT_VERSION,
     store: { file: storeFile, storage },
     originId: kept.map(usableOriginId).find(Boolean) ?? mintOriginId(),
     coverage, limits: { ...CAPTURE_LIMITS }, mcpServerNames,
@@ -352,7 +357,7 @@ export async function activateExtraction({ env = process.env, evidence, store, s
   if (checked?.ok === true && checked.model !== selected) throw new Error('extraction_model_unverified');
   if (!validExecutorReceipt(executor) || checked.executable !== await canonicalPath(executable)) throw new Error(checked?.ok === false && checked.blockedReason ? `extraction_executor_unverified (${checked.blockedReason})` : 'extraction_executor_unverified');
   const at = new Date().toISOString();
-  const extraction = { state: 'active', activationId: randomUUID(), changedAt: at, evidence, store: { file: storeFile, storage },
+  const extraction = { state: 'active', activationId: randomUUID(), changedAt: at, evidence, consentVersion: CONSENT_VERSION, store: { file: storeFile, storage },
     runtime: pinned, settings: settingsFile, surface, model: selected, budgets: { ...FROZEN_WORKER_BUDGETS }, executor, noOverageConfirmed: true };
   if (!(await isScratchFile(path)) && !await confirmOwnerAction(`Activate extraction with ${selected} (subscription only; no overage authorized; bound to the account \`claude auth status\` reports now under your default profile)`, { record: path, ...extraction })) throw new Error(`activation_requires_owner_confirmation (${path})`);
   await afterConfirmation?.();
@@ -365,6 +370,52 @@ export async function activateExtraction({ env = process.env, evidence, store, s
       noOverageConfirmed: true, executor }] };
   await saveActivation(path, text, next);
   return { capability: 'extraction', state: 'active', file: path, record: next };
+}
+
+// An update: every active capability, and the installed hooks, move to a newer
+// pinned runtime under the approval the owner already gave, so no terminal is
+// asked. Only the runtime changes. The store, projects, sharing, model, account
+// and activation id stay as approved -- the worker still checks the account
+// before every call -- so captures waiting to be read are still read. A build
+// that needs more than was approved is refused, and the owner activates it as
+// before. Settings and record change together: if the new build does not accept
+// the record, both are put back. scripts/install-runtime.mjs --update calls it
+// from the new build, whose CONSENT_VERSION is the one that counts.
+export async function updateActivation({ env = process.env, runtime, surface = 'cli' } = {}) {
+  const { path, text, record } = await recordAt(env);
+  const active = Object.entries(record?.capabilities ?? {}).filter(([, value]) => value?.state === 'active');
+  if (active.length === 0) throw new Error(`update_requires_active_setup (${path})`);
+  const { runtime: from, settings: settingsFile } = active[0][1];
+  if (typeof from?.path !== 'string' || typeof settingsFile !== 'string'
+    || active.some(([, value]) => value.runtime?.path !== from.path || value.runtime.commit !== from.commit || value.settings !== settingsFile)) throw new Error(`update_setup_mixed (${path}: what is active does not run one pinned runtime from one settings file)`);
+  const pinned = await pinnedRuntime(runtime);
+  if (pinned.path === from.path) return { changed: false, from: from.commit, to: pinned.commit, file: path };
+  if (!pinned.captureLifecycle || !pinned.captures || !pinned.extraction) throw new Error(`update_runtime_cannot_serve (${pinned.path})`);
+  const unapproved = active.filter(([, value]) => (value.consentVersion ?? 1) < CONSENT_VERSION).map(([name]) => name);
+  if (unapproved.length > 0) throw new Error(`update_requires_new_approval (this build does more than was approved for ${unapproved.join(', ')}: activate it at a terminal)`);
+  // Its host validation names the build it was made on.
+  if (record.capabilities.extraction?.state === 'active' && record.capabilities.extraction.executor?.hostValidation) throw new Error('update_requires_new_approval (extraction was activated with a host validation of the earlier build: validate this one, then activate it at a terminal)');
+  const { text: settingsText, settings, next: nextSettings } = await repinnedSettings(settingsFile, from.path, pinned.path);
+  const at = new Date().toISOString();
+  const next = { ...record,
+    capabilities: { ...record.capabilities, ...Object.fromEntries(active.map(([name, value]) => [name, { ...value, runtime: pinned, updatedAt: at }])) },
+    history: [...(Array.isArray(record.history) ? record.history : []), ...active.map(([capability]) => ({ at, capability, state: 'active', change: 'update', surface, fromCommit: from.commit, runtimeCommit: pinned.commit }))] };
+  const { activeExtraction } = await import('./internal/extraction-state.js');
+  // Extraction reads what capture writes, so with capture off it does not run on any build.
+  const readers = { delivery: activeDelivery, capture: activeCapture, ...(record.capabilities.capture?.state === 'active' ? { extraction: activeExtraction } : {}) };
+  return createDestinationFence(path).run(async () => {
+    if (await readText(path) !== text || await readText(settingsFile) !== settingsText) throw new Error('update_setup_changed_meanwhile');
+    try {
+      if (settings) await writeJsonAtomically(settingsFile, nextSettings);
+      await writeJsonAtomically(path, next);
+      for (const [name] of active) if (readers[name] && !await readers[name](env)) throw new Error(`update_not_accepted (the new build does not run the ${name} setup as recorded; the earlier build stays in service)`);
+    } catch (error) {
+      await writeJsonAtomically(path, record);
+      if (settings) await writeJsonAtomically(settingsFile, settings);
+      throw error;
+    }
+    return { changed: true, from: from.commit, to: pinned.commit, capabilities: active.map(([name]) => name), file: path };
+  });
 }
 
 // Sharing on the Claude hook path (2026-10-27), with the Codex route's meaning:

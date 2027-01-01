@@ -494,3 +494,105 @@ test('the extraction reader refuses a 2.1.292 record without its validation or w
   executor.binarySha256 = 'd'.repeat(64); executor.hostValidation.binarySha256 = 'd'.repeat(64);
   await f.save(); assert.equal(await activeExtraction(f.env), null, 'a binary the profile does not name');
 });
+
+// An update (src/activation.js updateActivation) carries the owner's approval to a newer build: no terminal is asked,
+// and what was approved -- store, projects, model, account, sharing -- stays exactly as it was.
+import { runtimeHookCommand, withShadowGraphHooks } from '../src/host-hooks.js';
+async function updatable(t) {
+  const f = await writable(t), { activateExtraction } = await activation();
+  const from = f.record.capabilities.capture.runtime;
+  const settings = join(f.root, 'host-config.json');
+  let hooks = { model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'mine' }] }] } };
+  for (const [kind, name] of [['deliver', 'hooks'], ['capture', 'capture-hooks']]) {
+    const template = JSON.parse(await readFile(`integrations/claude-code.${name}.json`, 'utf8'));
+    for (const group of Object.values(template.hooks).flat()) for (const handler of group.hooks) handler.command = runtimeHookCommand(from.path, undefined, kind);
+    hooks = withShadowGraphHooks(hooks, template, kind);
+  }
+  hooks.hooks.SessionStart[0].hooks[0].timeout = 30;
+  await writeFile(settings, JSON.stringify(hooks));
+  f.record.capabilities.capture = { ...f.record.capabilities.capture, settings, coverage: { projects: 'all', exclude: ['private'] } };
+  f.record.capabilities.delivery = { state: 'active', store: f.extraction.store, runtime: from, settings, sharing: { mode: 'selected', projects: ['p'], accessId: 'grant' } };
+  await f.save();
+  await activateExtraction(f.options);
+  const to = await syntheticRuntime(join(f.root, 'shadowgraph-next'), {
+    'src/cli.js': '// next', 'src/internal/capture-retention.js': '// fixture', 'src/capture-lifecycle-capability.json': '{"version":1}',
+    'src/extraction-capability.json': '{"version":1,"workerFloor":"PR40","activationFloor":"PR41"}', 'integrations/claude-code.capture-hooks.json': '{}'
+  });
+  const manifest = JSON.parse(await readFile(join(to, 'runtime.json'), 'utf8'));
+  await writeFile(join(to, 'runtime.json'), JSON.stringify({ ...manifest, commit: 'd'.repeat(40) }));
+  const files = async () => [await readFile(f.file, 'utf8'), await readFile(settings, 'utf8')];
+  return { ...f, from, to, settings, files };
+}
+test('an update moves every active capability and hook to the new build and keeps what the owner approved', async t => {
+  const f = await updatable(t), { updateActivation } = await activation(), { activeExtraction } = await state();
+  const before = JSON.parse(await readFile(f.file, 'utf8')).capabilities;
+  const result = await updateActivation({ env: f.env, runtime: f.to });
+  assert.deepEqual([result.changed, result.from, result.to], [true, 'a'.repeat(40), 'd'.repeat(40)]);
+  const record = JSON.parse(await readFile(f.file, 'utf8')), after = record.capabilities;
+  for (const name of ['delivery', 'capture', 'extraction']) {
+    assert.equal(after[name].runtime.commit, 'd'.repeat(40), name);
+    const approved = ({ runtime, updatedAt, ...rest }) => rest;
+    assert.deepEqual(approved(after[name]), approved(before[name]), name);
+  }
+  // The same setup, so what waits to be read under it still is (an activation would leave it behind).
+  assert.equal((await activeExtraction(f.env)).activationId, before.extraction.activationId);
+  assert.deepEqual(record.history.slice(-3).map(entry => [entry.capability, entry.change, entry.fromCommit, entry.runtimeCommit]).sort(),
+    ['capture', 'delivery', 'extraction'].map(name => [name, 'update', 'a'.repeat(40), 'd'.repeat(40)]));
+  const commands = Object.values(JSON.parse(await readFile(f.settings, 'utf8')).hooks).flat().flatMap(group => group.hooks.map(handler => handler.command));
+  const next = (await pinnedRuntime(f.to)).path;
+  assert.ok(commands.includes('mine'));
+  assert.deepEqual([...new Set(commands.filter(command => command !== 'mine'))].sort(), ['capture', 'deliver'].map(kind => runtimeHookCommand(next, undefined, kind)).sort());
+  assert.equal(JSON.parse(await readFile(f.settings, 'utf8')).hooks.SessionStart[0].hooks[0].timeout, 30, 'the handler stays as the user set it');
+  const again = await f.files();
+  assert.equal((await updateActivation({ env: f.env, runtime: f.to })).changed, false);
+  assert.deepEqual(await f.files(), again);
+});
+test('an update that needs more than was approved, or finds the setup changed, writes nothing', async t => {
+  const f = await updatable(t), { updateActivation } = await activation();
+  const original = await f.files();
+  const refuse = async (pattern, change) => {
+    const record = JSON.parse(original[0]), settings = JSON.parse(original[1]); change(record.capabilities, settings);
+    await writeFile(f.file, JSON.stringify(record)); await writeFile(f.settings, JSON.stringify(settings));
+    const before = await f.files();
+    await assert.rejects(updateActivation({ env: f.env, runtime: f.to }), pattern);
+    assert.deepEqual((await f.files()).map(text => JSON.parse(text)), before.map(text => JSON.parse(text)), String(pattern));
+  };
+  await refuse(/update_requires_new_approval/, c => { c.capture.consentVersion = 0; });
+  await refuse(/update_requires_new_approval/, (c, s) => { delete s.hooks.PostToolUse; }); // the build would listen to more than is installed
+  await refuse(/update_hooks_run_another_runtime/, (c, s) => { s.hooks.SessionStart[0].hooks[0].command = '"node" "C:/shadowgraph-other/src/cli.js" deliver --hook'; });
+  await refuse(/update_requires_new_approval/, c => { c.extraction.executor.hostValidation = { runtimeCommit: 'a'.repeat(40) }; });
+  await refuse(/update_requires_active_setup/, c => { for (const value of Object.values(c)) value.state = 'deactivated'; });
+  await refuse(/update_setup_mixed/, c => { c.delivery.runtime = { ...c.delivery.runtime, commit: 'c'.repeat(40) }; });
+  // A record the new build would not run is put back, hooks included.
+  await refuse(/update_not_accepted/, c => { c.extraction.budgets.calls += 1; });
+  const old = await syntheticRuntime(join(f.root, 'shadowgraph-old'), { 'src/cli.js': '// old' });
+  await writeFile(join(old, 'runtime.json'), JSON.stringify({ ...JSON.parse(await readFile(join(old, 'runtime.json'), 'utf8')), commit: 'e'.repeat(40) }));
+  await writeFile(f.file, original[0]); await writeFile(f.settings, original[1]);
+  await assert.rejects(updateActivation({ env: f.env, runtime: old }), /update_runtime_cannot_serve/);
+  assert.deepEqual(await f.files(), original);
+});
+test('an update leaves a capability the owner turned off turned off', async t => {
+  const f = await updatable(t), { updateActivation, deactivateExtraction } = await activation(), { activeExtraction } = await state();
+  await deactivateExtraction({ env: f.env });
+  await updateActivation({ env: f.env, runtime: f.to });
+  const { capabilities } = JSON.parse(await readFile(f.file, 'utf8'));
+  assert.deepEqual([capabilities.extraction.state, capabilities.extraction.runtime.commit, capabilities.capture.runtime.commit], ['deactivated', 'a'.repeat(40), 'd'.repeat(40)]);
+  assert.equal(await activeExtraction(f.env), null);
+});
+test('with capture off and extraction still on, an update moves both delivery and extraction, so capture can be turned on again', async t => {
+  const f = await updatable(t), { updateActivation, deactivateCapture } = await activation();
+  await deactivateCapture({ env: f.env });
+  assert.deepEqual((await updateActivation({ env: f.env, runtime: f.to })).capabilities.sort(), ['delivery', 'extraction']);
+  const { capabilities } = JSON.parse(await readFile(f.file, 'utf8'));
+  assert.deepEqual([capabilities.delivery, capabilities.extraction].map(value => value.runtime.commit), ['d'.repeat(40), 'd'.repeat(40)]);
+  assert.equal(capabilities.capture.state, 'deactivated');
+});
+test('an update interrupted after the hooks moved is finished by running it again', async t => {
+  const f = await updatable(t), { updateActivation } = await activation(), [record] = await f.files();
+  await updateActivation({ env: f.env, runtime: f.to });
+  const moved = (await f.files())[1];
+  await writeFile(f.file, record);
+  assert.equal((await updateActivation({ env: f.env, runtime: f.to })).changed, true);
+  assert.equal(JSON.parse(await readFile(f.file, 'utf8')).capabilities.capture.runtime.commit, 'd'.repeat(40));
+  assert.deepEqual(JSON.parse((await f.files())[1]), JSON.parse(moved));
+});

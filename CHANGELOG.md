@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- One command updates a setup in service, with nothing to confirm: `node scripts/install-runtime.mjs --update`. It installs the newest published version and carries over what you approved at setup: the store, projects, sharing, model and account. Before, every version needed the whole activation and its confirmations again, and captures still waiting to be read were then never read. You are asked again only when a version would capture, send or share more than you approved.
+
 ### Fixed
 
 - A record quoted from directly after a bold heading is delivered with that heading: "they no longer push out other lessons" now comes `under the heading "Repeats go last"`, and a statement under "What to avoid" says so. Stored records gain it too, where their excerpt kept the heading.
