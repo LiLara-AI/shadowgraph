@@ -65,7 +65,8 @@ export function cursorShape(cursor) {
 export const matchKey = (text) => digest(text.replace(/\s+/g, ' ').trim());
 // What two statements are compared by when one may repeat the other: the same,
 // as a reader sees it, without the bold and link targets a report adds.
-export const statementKey = (text) => matchKey(text.replace(/\[([^\][]*)\]\([^\s()]*\)/g, '$1').replaceAll('**', ''));
+export const statementText = (text) => text.replace(/\[([^\][]*)\]\([^\s()]*\)/g, '$1').replaceAll('**', '');
+export const statementKey = (text) => matchKey(statementText(text));
 // Whether a record derived from another only says it again: word for word, or in
 // other words as the turn reader judged it. Codex names all it was delivered,
 // also beside what is new, so the dependency alone does not say so.
