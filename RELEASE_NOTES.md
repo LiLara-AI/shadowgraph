@@ -1,5 +1,37 @@
 # ShadowGraph release notes
 
+## 0.45.0 — Experience from Whole Turns (2027-01-02)
+
+Automatic memory for Claude Code now reads each finished turn whole, and a later session receives fewer, clearer records. Data schema 7 is unchanged, and the package stays `private: true`, unpublished to npm.
+
+### What a later session gets
+
+- **Learned from whole turns.** What you asked, what the tools did and what was reported are read together, so a failed attempt, its reason and the fix stay one lesson. Tool calls are no longer sent to the model one by one.
+- **Decisions with their reasons.** A stated reason is kept also when no alternative was named, and is shown beside the decision with the request it came from.
+- **Decisions that changed.** A decision or memory that later work made untrue is delivered marked as corrected, with what corrects it. Nothing is closed on the model's reading alone.
+- **Fewer repeats.** A lesson said again, in the same or other words, is marked as a repeat and delivered last. Repeats stored earlier are recognised by their wording.
+- **More in the same space.** 48 records instead of 33 over eight deliveries measured on one real store.
+
+### Running it
+
+- Updates take one command and ask nothing again: `node scripts/install-runtime.mjs --update`. Older versions are removed, except the previous one.
+- Capture no longer stops when the store, the spool or a dead process's lock gets in the way, and the store frees its own space before its limit.
+- The README has a quick start for Claude Code on Windows.
+
+### Limits
+
+- Measured on one Windows machine with `claude-sonnet-5-5`. A change of decision is not always found: 49 of 56 when stated plainly in a long report, about half when stated ambiguously.
+- Records from an earlier activation are not sent to the model again, so a change or a repeat in other words is not found among them.
+- At most 12 model calls an hour, so learning can lag behind heavy use. Claude Desktop's own screens, macOS and Linux are not verified for automatic memory.
+
+Upgrading from v0.44.4 or earlier needs the setup once, as in the [Claude Code guide](docs/claude-code-integration.md#one-time-setup); stop other writers and back up the store first. The full list is in the [changelog](CHANGELOG.md). Glama's container is released separately.
+
+### Verification
+
+- Full product suite on Windows, on the code of this release: 6,079 tests; 6,000 passed, 79 declared skips, 0 failures.
+- `npm run check`, `npm run check:package` and `npm run smoke:package` pass.
+- GitHub CI runs the same suite on Ubuntu and Windows with Node 20, 22 and 24 for every change.
+
 ## 0.44.4 — Memory Search & Onboarding Reliability (2026-11-12)
 
 This patch improves factual retrieval, host guidance, and first-run reliability while preserving the local-first memory model and `private: true`, unpublished-to-npm policy.

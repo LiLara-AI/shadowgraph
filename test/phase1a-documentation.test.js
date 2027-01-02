@@ -226,7 +226,7 @@ test('API reference documents optional resultClass with wording fallback', () =>
   );
 });
 
-test('v0.44.4 release notes and documentation disclose all fixes and release metadata', () => {
+test('v0.44.4 release notes and documentation disclose all fixes', () => {
   for (const path of ['CHANGELOG.md', 'RELEASE_NOTES.md']) {
     const document = read(path);
     const start = document.indexOf('## 0.44.4');
@@ -247,18 +247,22 @@ test('v0.44.4 release notes and documentation disclose all fixes and release met
   const policy = read('integrations/agent-policy.md');
   assert.match(policy, /decisionStatus/);
   assert.match(policy, /supersedes/);
+});
 
+test('the README, the notes and the manifests name the current release, v0.45.0', () => {
+  for (const path of ['CHANGELOG.md', 'RELEASE_NOTES.md']) assert.match(read(path), /^## 0\.45\.0 .*\(?2027-01-02\)/m, `${path} needs a 0.45.0 entry`);
   const readme = read('README.md');
-  assert.match(readme, /Release-v0\.44\.4-blue/);
-  assert.match(readme, /releases\/tag\/v0\.44\.4/);
-  assert.match(readme, /releases\/download\/v0\.44\.4\/shadowgraph-unified-plugin-0\.44\.4\.tgz/);
-  assert.match(readme, /\*\*Release v0\.44\.4\*\*/);
+  assert.match(readme, /Release-v0\.45\.0-blue/);
+  assert.match(readme, /releases\/tag\/v0\.45\.0/);
+  assert.match(readme, /releases\/download\/v0\.45\.0\/shadowgraph-unified-plugin-0\.45\.0\.tgz/);
+  assert.match(readme, /\*\*Release v0\.45\.0\*\*/);
 
   const manifest = JSON.parse(read('package.json'));
-  assert.equal(manifest.version, '0.44.4');
+  assert.equal(manifest.version, '0.45.0');
 
   const lockfile = JSON.parse(read('package-lock.json'));
-  assert.equal(lockfile.version, '0.44.4');
-  assert.equal(lockfile.packages?.['']?.version, '0.44.4');
+  assert.equal(lockfile.version, '0.45.0');
+  assert.equal(lockfile.packages?.['']?.version, '0.45.0');
+  for (const path of ['docs/codex-integration.md', 'docs/manual-usage.md', 'integrations/README.md']) assert.doesNotMatch(read(path), /(?:#|download\/)v0\.44\.4/, `${path} installs the current release`);
 });
 

@@ -1,8 +1,8 @@
 # Manual MCP, CLI and API usage
 
-These interfaces store or retrieve records when called. For automatic capture and delivery, start with the [Windows Codex workflow](../README.md#quick-start-windows-codex).
+These interfaces store or retrieve records when called. For automatic capture and delivery, start with [Claude Code](../README.md#quick-start-claude-code-on-windows) or the [Windows Codex workflow](../README.md#quick-start-windows-codex).
 
-The published Technical Preview is `v0.44.4`: install it with `npm install --global github:LiLara-AI/shadowgraph#v0.44.4`. This preview includes the memory-search and onboarding fixes through the `v0.44.4` release. ShadowGraph is private and unpublished to the npm registry.
+The published Technical Preview is `v0.45.0`: install it with `npm install --global github:LiLara-AI/shadowgraph#v0.45.0`. ShadowGraph is private and unpublished to the npm registry.
 
 ### 2. JSON arguments and your shell
 
@@ -277,10 +277,10 @@ terminal. Give an agent compact mode unless you want it to have the owner tools 
 
 ### AI tool setup
 
-Install the published `v0.44.4` preview globally first so the client can find `shadowgraph` on its `PATH`. Run `setup` from your home directory so it creates the same `~/.shadowgraph/data.json` the MCP server uses:
+Install the published `v0.45.0` preview globally first so the client can find `shadowgraph` on its `PATH`. Run `setup` from your home directory so it creates the same `~/.shadowgraph/data.json` the MCP server uses:
 
 ```bash
-npm install --global github:LiLara-AI/shadowgraph#v0.44.4
+npm install --global github:LiLara-AI/shadowgraph#v0.45.0
 cd ~
 shadowgraph setup
 shadowgraph doctor
@@ -417,7 +417,7 @@ console.log(graph.review({ project: 'checkout-service' }));
 ```
 
 The bare-specifier import resolves when ShadowGraph is a dependency of your project
-(`npm install github:LiLara-AI/shadowgraph#v0.44.4`). With a `--global` install, use the CLI, HTTP, or MCP
+(`npm install github:LiLara-AI/shadowgraph#v0.45.0`). With a `--global` install, use the CLI, HTTP, or MCP
 surfaces instead, or import from the installed path.
 
 ## Storage, backup, and deletion

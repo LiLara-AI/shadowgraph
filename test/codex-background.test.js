@@ -31,10 +31,11 @@ test('ready answers and a second host task do not wait for a delayed extractor',
   const held = new Promise(r => { release = r; }), started = new Promise(r => { entered = r; });
   const timeout = setTimeout(release, 3000); t.after(() => { clearTimeout(timeout); release(); });
   let displayedBeforeRelease;
-  const run = runCodexSession({ ...f, prompts: ['First work.', 'Second work.'], maxCalls: 6,
+  // A file busy for a moment on a slow disk ends one memory attempt: retried here at once, not after the default minute, when this session is over.
+  const run = runCodexSession({ ...f, prompts: ['First work.', 'Second work.'], maxCalls: 6, memoryRetryMs: 100,
     runHost: async () => { calls++; return host(); }, onResult: () => { displayed++; if (displayed === 2) { displayedBeforeRelease = calls; release(); } },
     makeExtractor: () => ({ check: async () => f.executor, extract: async input => { entered(); await held; return extracted(input); } }) });
-  await started;
+  assert.notEqual(await Promise.race([started, run.then(() => 'ended')]), 'ended', 'the session ended before its extractor was called');
   assert.ok(displayed >= 1, 'completed host output must be visible before the extractor settles');
   await run;
   assert.equal(displayedBeforeRelease, 2, 'second otherwise-permitted task completes while memory is pending');
