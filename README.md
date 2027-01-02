@@ -5,9 +5,9 @@
 ShadowGraph records what worked, what failed, and why a decision was made—then supplies relevant experience when you continue working. The demonstrated automatic paths are the **Windows Codex terminal wrapper** and, in print mode, **Claude Code CLI hooks on Windows**, after one-time setup in projects you enroll.
 
 [![CI](https://github.com/LiLara-AI/shadowgraph/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LiLara-AI/shadowgraph/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.44.4-blue)](https://github.com/LiLara-AI/shadowgraph/releases/tag/v0.44.4)
+[![Release](https://img.shields.io/badge/Release-v0.45.0-blue)](https://github.com/LiLara-AI/shadowgraph/releases/tag/v0.45.0)
 
-[Get started](#quick-start-windows-codex) · [Supported workflows](#supported-workflows) · [Release & downloads](https://github.com/LiLara-AI/shadowgraph/releases/tag/v0.44.4) · [Documentation](#documentation)
+Get started: [Claude Code](#quick-start-claude-code-on-windows) or [Codex](#quick-start-windows-codex) · [Supported workflows](#supported-workflows) · [Release & downloads](https://github.com/LiLara-AI/shadowgraph/releases/tag/v0.45.0) · [Documentation](#documentation)
 
 ![Session A works and repairs a failure; capture feeds background extraction through the selected provider; local memory supplies relevant experience to fresh Session B. Foreground work continues and cross-project reuse requires explicit sharing.](https://raw.githubusercontent.com/LiLara-AI/shadowgraph/v0.43.1/docs/assets/workflow.svg)
 
@@ -21,6 +21,40 @@ The wrapper captured the actual command results and explanation. A fresh session
 
 This demonstrates one working path, not perfect recall. Extraction can be delayed: two ordinary tasks completed while earlier memory was still pending, then processing recovered automatically. No memory reminder or manual extraction command was needed.
 
+## Quick start: Claude Code on Windows
+
+You need Windows, Node.js **22.5+**, Git, and the Claude Code CLI **2.1.312 or later**, signed in with your Claude subscription. Run this in your own Windows PowerShell window, not inside a Claude Code session: a session's own provider settings make the last step refuse. Each step that changes your setup shows what it will do and asks you to confirm.
+
+```powershell
+git clone --branch v0.45.0 https://github.com/LiLara-AI/shadowgraph.git
+cd shadowgraph
+node scripts\install-runtime.mjs
+
+$rt = "$env:USERPROFILE\.shadowgraph\runtime\$(git rev-parse HEAD)"
+$store = "$env:LOCALAPPDATA\ShadowGraph\memory.json"
+$env:SHADOWGRAPH_FILE = $store
+node $rt\src\cli.js setup
+node $rt\src\cli.js install-hooks --runtime $rt
+node $rt\src\cli.js install-hooks --capture --runtime $rt
+node $rt\src\cli.js activate delivery --evidence quickstart --store $store --runtime $rt
+node $rt\src\cli.js activate capture --evidence quickstart --store $store --runtime $rt
+```
+
+In each project you want remembered, once (answer `worktree`; in PowerShell 7.3 or later leave out the backslashes):
+
+```powershell
+cd C:\path\to\your\project
+node $rt\src\cli.js bind '{\"project\":\"my-project\"}'
+```
+
+Then choose the model that reads your finished turns and turns them into records:
+
+```powershell
+node $rt\src\cli.js activate extraction --evidence quickstart --store $store --runtime $rt --executable "$env:USERPROFILE\.local\bin\claude.exe" --model claude-sonnet-5-5 --no-overage-confirmed true
+```
+
+Work as usual. What a turn decided, tried and learned is recorded in the background, and a later session receives it at its start and with the prompts it fits. It uses your subscription, at most 12 calls an hour. Later versions need one command in the `shadowgraph` folder, with nothing to confirm: `node scripts\install-runtime.mjs --update`. [How it works, sharing, limits and troubleshooting](docs/claude-code-integration.md).
+
 ## Quick start: Windows Codex
 
 ### Prerequisites
@@ -33,10 +67,10 @@ The Codex executor is a separate prerequisite distributed as `@openai/codex`. Sh
 
 ### 1. Install
 
-Run in PowerShell 7+. The version is pinned; the [release](https://github.com/LiLara-AI/shadowgraph/releases/tag/v0.44.4) includes `SHA256SUMS.txt` for the tarball.
+Run in PowerShell 7+. The version is pinned; the [release](https://github.com/LiLara-AI/shadowgraph/releases/tag/v0.45.0) includes `SHA256SUMS.txt` for the tarball.
 
 ```powershell
-npm install --global https://github.com/LiLara-AI/shadowgraph/releases/download/v0.44.4/shadowgraph-unified-plugin-0.44.4.tgz
+npm install --global https://github.com/LiLara-AI/shadowgraph/releases/download/v0.45.0/shadowgraph-unified-plugin-0.45.0.tgz
 
 $executorDir = Join-Path $env:LOCALAPPDATA 'ShadowGraph-Codex-0.161.0'
 npm install --prefix $executorDir @openai/codex@0.161.0
@@ -328,7 +362,7 @@ Each host turn has a 120-second process limit. Background extraction has bounded
 
 For Claude Code CLI, delivered experience is not always applied: in one live run a fresh session received an earlier lesson and did not apply it. After extraction is deactivated and activated again, items left pending under the earlier setup are not extracted; status reports them as `priorSetup`. The Claude Code evidence is one Windows print-mode (`claude -p`) path, not every host.
 
-This is **Release v0.44.4**, not stable/GA. There are no claims of perfect semantic classification, universal language support, cost or time savings, superiority over native memory, or a human third-party security audit. See [release notes](RELEASE_NOTES.md), [security scope](SECURITY.md) and [benchmark status](docs/benchmark-report.md).
+This is **Release v0.45.0**, not stable/GA. There are no claims of perfect semantic classification, universal language support, cost or time savings, superiority over native memory, or a human third-party security audit. See [release notes](RELEASE_NOTES.md), [security scope](SECURITY.md) and [benchmark status](docs/benchmark-report.md).
 
 ## Upgrade and storage
 
@@ -344,7 +378,7 @@ The historical schema-5/schema-7 migration and downgrade instructions remain in 
 
 | Need | Guide |
 | --- | --- |
-| Automatic Windows setup, sharing, limits and troubleshooting | [Codex integration](docs/codex-integration.md) |
+| Automatic Windows setup, sharing, limits and troubleshooting | [Claude Code](docs/claude-code-integration.md) · [Codex integration](docs/codex-integration.md) |
 | Manual installation, MCP configuration, CLI/HTTP/JavaScript and storage | [Manual usage](docs/manual-usage.md) |
 | Other clients and existing hooks | [Integrations](integrations/README.md) · [Claude extraction](docs/extraction.md) |
 | API and protocol details | [API reference](docs/api-reference.md) · [MCP compatibility](docs/mcp-compatibility.md) |
