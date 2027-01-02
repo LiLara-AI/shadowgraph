@@ -25,7 +25,7 @@ import { attachDeletionView, DELETION_PENDING_UNSUPPORTED, DELETION_VIEW, readUn
 import { fenceLockPath } from './revision-store.js';
 import { flaggedText, jsonLiterals, redactText, redactValue } from './internal/redaction.js';
 import { captureNotes } from './internal/capture-notes.js';
-import { repeatsRecord } from './internal/transcript.js';
+import { repeatsRecord, statementKey, statementText } from './internal/transcript.js';
 
 export { DELIVERY_CAP_BYTES, DELIVERY_FRAME, redactText, redactValue };
 const PROCESSING = 'processing: {"capture":"not_active","extraction":"not_active"}';
@@ -368,14 +368,55 @@ function correctionsAfter(items) {
   return [...ordered];
 }
 
+// What a record says, with the subject and the reason it says it for: two
+// records may share a choice ("PostgreSQL") and nothing else.
+function saying(record, reason = reasonOf(record)) {
+  const said = record?.kind === 'attempt' ? record.solution : record?.chosen ?? record?.text;
+  if (typeof said !== 'string') return null;
+  return [record.title === said ? '' : record.title, record.task, said, record.result, reason].filter((part) => typeof part === 'string').join(' ');
+}
+const reasonOf = (record) => record?.interpretation?.statedReason ?? record?.reason;
+const wordsOf = (text) => new Set(statementText(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+// Whether a newer record says an older one again, by its words alone: the same
+// statement, or nearly every word of it in a statement of like length. Nothing
+// is sent or stored, so records no model may read again are covered too. Two
+// records alike but for a name or a number pass for one; that only costs the
+// older one its place, and not when the prompt names what it alone says.
+// shortcut: other words or another language are not seen here; the turn reader marks those when it stores them.
+// A record of more words than the most is not compared: the hook has seconds.
+const SAID_AGAIN = 0.65, SAID_AGAIN_WORDS = 6, SAID_AGAIN_MOST = 400;
+function mostlyIn(words, others, asked) {
+  let spare = words.size * (1 - SAID_AGAIN);
+  for (const word of words) if (!others.has(word) && (asked.has(word) || (spare -= 1) < 0)) return false;
+  return true;
+}
+function saidAgain(older, newer, asked) {
+  if (older.key === newer.key || older.key === newer.bare) return true;
+  const size = older.words.size;
+  if (size < SAID_AGAIN_WORDS || size > SAID_AGAIN_MOST || newer.words.size > 3 * size || newer.words.size < size * SAID_AGAIN) return false;
+  // The same step that failed for another reason is another lesson.
+  return mostlyIn(older.words, newer.words, asked) && mostlyIn(older.why, newer.words, asked);
+}
+
 // A record that only repeats another one delivered with it says nothing new, so
 // it takes room only when everything else has had its turn. A repeat that gives
-// the reason its original lacks is no mere repeat.
-function repeatsLast(items, records) {
-  const explained = (id) => Boolean(records.get(id)?.interpretation?.statedReason) || (records.get(id)?.alternatives ?? []).length > 0;
+// the reason its original lacks is no mere repeat. Of two nobody marked, the
+// older goes last: the newer one may say that it no longer holds.
+function repeatsLast(items, records, prompt) {
+  const explained = (id) => Boolean(reasonOf(records.get(id))) || (records.get(id)?.alternatives ?? []).length > 0;
   const listed = new Set(items.map(idOf));
   const repeat = (item) => { const record = records.get(idOf(item)); return (record?.memoryDependencies ?? []).some((id) => listed.has(id) && repeatsRecord(record, records.get(id)) && (explained(id) || !explained(record.id))); };
-  return [...items.filter((item) => !repeat(item)), ...items.filter(repeat)];
+  const first = items.filter((item) => !repeat(item)), asked = wordsOf(prompt);
+  const told = first.slice(0, MOST_ITEMS_EXAMINED).flatMap((item) => {
+    const record = records.get(idOf(item)), said = saying(record);
+    return said === null || item.correctedBy?.length ? [] : [{ item, record, at: Date.parse(recordedAt(record)), key: statementKey(said), bare: statementKey(saying(record, null)), words: wordsOf(said), why: wordsOf(String(reasonOf(record) ?? '')) }];
+  });
+  // One that is over replaces nothing: what it says may still hold in the other.
+  const standing = told.filter(({ item }) => !item.currentState || item.currentState.state === 'current');
+  const old = new Set(told.filter((older) => standing.some((newer) => newer.at > older.at && newer.record.project === older.record.project
+    && (newer.record.kind === 'attempt') === (older.record.kind === 'attempt') && newer.record.resultClass === older.record.resultClass
+    && (explained(newer.record.id) || !explained(older.record.id)) && saidAgain(older, newer, asked))).map(({ item }) => item));
+  return [...first.filter((item) => !old.has(item)), ...items.filter(repeat), ...first.filter((item) => old.has(item))];
 }
 
 const PROJECT_UNRESOLVED = { code: 'project_unresolved', detail: 'No project was resolved for this workspace, so no project memory was searched.' };
@@ -520,7 +561,7 @@ export async function runDeliver({ args = [], readInput = () => '', file, storag
     // of several kilobytes ranked first left no room for the relevant lines
     // behind it (live proof run 2, case C3r).
     const items = repeatsLast([...derived.filter((item) => item.tier === 'T1'), ...derived.filter((item) => item.tier !== 'T1')],
-      session ? new Map(relevant.items.map((item) => [item.record?.id, item.record])) : records);
+      session ? new Map(relevant.items.map((item) => [item.record?.id, item.record])) : records, prompt);
     emit(assemblePayload({ head, items: session ? correctionsAfter(items) : items, processing }).text);
   } catch {
     // Degraded, never blocking: nothing on stderr and no exit code (§18.4). A

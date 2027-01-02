@@ -350,9 +350,95 @@ test('a record that repeats another delivered record comes after everything else
   Object.assign(payload.records.find((record) => record.id === ids.explained), { memoryDependencies: [ids.older], evidenceIndependence: 'derived_from_delivered_memory', interpretation: { status: 'model_proposed', sourceText: 'rounding twice lost a cent', statedReason: 'rounding twice lost a cent' } });
   await writeFile(file, JSON.stringify(payload));
   const order = async (stdin) => parsed(await run([], { cwd, stdin, env: { SHADOWGRAPH_FILE: file } })).items.map((item) => Object.keys(ids).find((name) => ids[name] === idOf(item)));
-  assert.deepEqual(await order(hook('SessionStart')), ['explained', 'fresh', 'older', 'original', 'reworded', 'repeat']);
+  assert.deepEqual(await order(hook('SessionStart')), ['explained', 'fresh', 'original', 'reworded', 'repeat', 'older']);
   const prompted = await order(hook('UserPromptSubmit', 'Which writer does the invoice export use for dates and totals?'));
-  assert.deepEqual([prompted.length, prompted.at(-1)], [5, 'repeat']);
+  assert.deepEqual([prompted.length, prompted.at(-1)], [5, 'older']);
+});
+
+// 2027-01-02: 15 of 205 records on a real store only said again an earlier one,
+// and most were stored before repeats were marked, by setups whose records are
+// never sent to the model again.
+test('an unmarked record a newer one says again comes after everything else; the newer one, and one that says more, keep their place', async (t) => {
+  const { cwd, file } = await workspace(t);
+  let clock = Date.parse('2026-01-01T00:00:00.000Z');
+  const ids = {};
+  await seed(file, (graph) => {
+    const decide = (name, chosen, project = 'app') => { ids[name] = graph.addDecision({ project, title: chosen, chosen }).id; };
+    const tried = (name, result, resultClass) => { ids[name] = graph.addAttempt({ project: 'app', solution: 'ran the invoice export against the staging database', result, resultClass }).id; };
+    decide('first', 'when the invoice store passes three quarters of its limit, the older half of the exports is removed');
+    decide('reason', 'invoice exports run one file at a time because parallel runs lock the database');
+    decide('old rule', 'invoice exports are retried three times before the job is marked failed');
+    decide('short', 'use SQLite');
+    decide('payments', 'the payments invoice service listens on port 4000 in every environment');
+    tried('failed', 'the export stopped at the login step', 'failed');
+    decide('again', 'once the invoice store is three quarters full, the older half of the exports is removed');
+    decide('no reason', 'invoice exports run one file at a time');
+    decide('new rule', 'invoice exports are no longer retried three times before the job is marked failed');
+    decide('long', 'the importer does not use SQLite any more but PostgreSQL');
+    decide('email', 'the email invoice service listens on port 4001 in every environment');
+    tried('passed', 'the export did not stop at the login step', 'succeeded');
+  }, { now: () => new Date(clock += 60_000).toISOString() });
+  const payload = JSON.parse(readFileSync(file, 'utf8'));
+  payload.records.find((record) => record.id === ids.reason).interpretation = { status: 'model_proposed', sourceText: 'parallel runs lock the database', statedReason: 'parallel runs lock the database' };
+  await writeFile(file, JSON.stringify(payload));
+  const order = async (stdin) => parsed(await run([], { cwd, stdin, env: { SHADOWGRAPH_FILE: file } })).items.map((item) => Object.keys(ids).find((name) => ids[name] === idOf(item)));
+  const session = await order(hook('SessionStart'));
+  assert.deepEqual(Object.keys(ids).filter((name) => !session.includes(name)), ['passed'], 'a session start carries no attempt that merely passed');
+  assert.deepEqual(session.slice(-3), ['payments', 'old rule', 'first']);
+  // What the prompt names, and only the older record says, is not said again by the newer one.
+  const asked = await order(hook('UserPromptSubmit', 'Which port does the payments invoice service listen on?'));
+  assert.ok(asked.indexOf('payments') < asked.indexOf('email'), asked.join());
+  const other = await order(hook('UserPromptSubmit', 'How often are invoice exports retried before the job failed, and on which port is the service?'));
+  assert.ok(other.indexOf('new rule') < other.indexOf('old rule'), other.join());
+  assert.ok(other.indexOf('email') < other.indexOf('payments'), other.join());
+  // The same step with another outcome is another lesson.
+  const outcomes = await order(hook('UserPromptSubmit', 'Did the invoice export against the staging database stop at the login step before the job is marked failed?'));
+  assert.ok(outcomes.includes('failed') && outcomes.indexOf('failed') < outcomes.indexOf('new rule'), outcomes.join());
+});
+
+// Review of the rule above: what must not count as said again.
+test('a record keeps its place beside one that is over, about something else, without its reason, or only later by the clock\'s text', async (t) => {
+  const { cwd, file } = await workspace(t);
+  const deliver = async (fill, prompt) => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    const ids = {}, times = {};
+    await rm(file, { force: true });
+    await seed(file, (graph) => {
+      // The oldest, so nothing else comes last unless it was put there.
+      ids.filler = graph.addDecision({ project: 'app', title: 'invoice colours', chosen: 'invoice headers of the database test job are blue' }).id;
+      fill({ decide: (name, chosen, more = {}) => { ids[name] = graph.addDecision({ project: 'app', title: chosen, chosen, ...more }).id; },
+        tried: (name, result, reason) => { ids[name] = graph.addAttempt({ project: 'app', solution: 'ran npm test', result, reason, resultClass: 'failed' }).id; },
+        end: (name, by) => graph.supersedeDecision({ project: 'app', decisionId: ids[name], replacementId: ids[by] }), at: (name, time) => { times[name] = time; } });
+    }, { now: () => new Date(clock += 60_000).toISOString() });
+    const payload = JSON.parse(readFileSync(file, 'utf8'));
+    for (const [name, time] of Object.entries(times)) { const record = payload.records.find((entry) => entry.id === ids[name]); record.createdAt = time; if (record.temporal) record.temporal.recordedAt = time; }
+    await writeFile(file, JSON.stringify(payload));
+    return parsed(await run([], { cwd, stdin: prompt ? hook('UserPromptSubmit', prompt) : hook('SessionStart'), env: { SHADOWGRAPH_FILE: file } })).items.map((item) => Object.keys(ids).find((name) => ids[name] === idOf(item)));
+  };
+  const over = await deliver(({ decide, end }) => {
+    decide('current', 'invoice exports run one file at a time');
+    decide('ended', 'invoice exports run one file at a time');
+    decide('instead', 'the nightly job writes a report');
+    end('ended', 'instead');
+  }, 'How do invoice exports run, one file at a time?');
+  assert.notEqual(over.at(-1), 'current', over.join());
+  const subjects = ({ decide }) => { decide('login', 'PostgreSQL', { title: 'database for authentication' }); decide('analytics', 'PostgreSQL', { title: 'database for analytics' }); };
+  assert.notEqual((await deliver(subjects)).at(-1), 'login');
+  const asked = await deliver(subjects, 'Which database for authentication of the job?');
+  assert.ok(asked.indexOf('login') < asked.indexOf('analytics'), asked.join());
+  const reasons = await deliver(({ decide, tried }) => {
+    decide('why', 'invoice exports run one file at a time', { alternatives: [{ label: 'parallel runs', reasonRejected: 'they lock the database' }] });
+    decide('bare', 'invoice exports run one file at a time');
+    tried('quota', 'the run failed', 'the quota was exhausted');
+    tried('variable', 'the run failed', 'an environment variable was missing');
+  });
+  assert.ok(!['why', 'quota'].includes(reasons.at(-1)), reasons.join());
+  // 23:00 at -05:00 is later than 01:00 UTC of the next day.
+  const clocks = await deliver(({ decide, at }) => {
+    decide('later', 'invoice exports run one file at a time'); decide('earlier', 'invoice exports run one file at a time');
+    at('later', '2026-03-01T23:00:00-05:00'); at('earlier', '2026-03-02T01:00:00+00:00');
+  });
+  assert.equal(clocks.at(-1), 'earlier', clocks.join());
 });
 
 // Live proof run 2, case C3r: a prompt's read ranked a tool call of several
