@@ -28,7 +28,7 @@ Upgrading from v0.44.4 or earlier needs the setup once, as in the [Claude Code g
 
 ### Verification
 
-- Full product suite on Windows, on the code of this release: 6,078 tests; 5,999 passed, 79 declared skips, 0 failures.
+- Full product suite on Windows, on the code of this release: 6,079 tests; 6,000 passed, 79 declared skips, 0 failures.
 - `npm run check`, `npm run check:package` and `npm run smoke:package` pass.
 - GitHub CI runs the same suite on Ubuntu and Windows with Node 20, 22 and 24 for every change.
 
