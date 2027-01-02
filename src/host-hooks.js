@@ -185,7 +185,7 @@ export async function changeHookSettings(requested, action, { command, kind, aft
     const removed = Object.values(handlersByEvent(settings, kind)).flat().length;
     if (removed === 0) {
       const { deactivateExtraction } = await import('./activation.js');
-      return { settings: path, changed: false, removed: 0, extraction: await deactivateExtraction({ env }) };
+      return { settings: path, changed: false, removed: 0, extraction: await deactivateExtraction({ env, settings: path }) };
     }
     next = withoutShadowGraphHooks(settings, kind);
     result = { settings: path, changed: true, removed };
@@ -204,7 +204,7 @@ export async function changeHookSettings(requested, action, { command, kind, aft
   if (await readText(path) !== text) throw new Error('settings_changed_while_confirming');
   if (action === 'uninstall') {
     const { deactivateExtraction } = await import('./activation.js');
-    result.extraction = await deactivateExtraction({ env });
+    result.extraction = await deactivateExtraction({ env, settings: path });
   }
   await writeJsonAtomically(path, next);
   return result;
