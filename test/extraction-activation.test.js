@@ -304,6 +304,24 @@ test('uninstall disables extraction even when no hooks remain', async t => {
   assert.equal(result.removed, 0); assert.equal(result.extraction.state, 'deactivated');
   assert.equal(await (await state()).activeExtraction(f.env), null); assert.equal(await readFile(settings, 'utf8'), '{"model":"owner-choice"}');
 });
+// 2027-01-02: the package smoke removed its own hooks from its own settings file
+// and turned off the owner's extraction.
+test('uninstall from one settings file leaves the extraction of a setup in another file active', async t => {
+  const f = await activated(t), other = join(f.root, 'another-host-config.json');
+  const record = JSON.parse(await readFile(f.file, 'utf8')); record.capabilities.extraction.settings = join(f.root, 'host-config.json'); await writeFile(f.file, JSON.stringify(record));
+  const before = await readFile(f.file, 'utf8');
+  for (const hooks of [false, true]) {
+    await writeFile(other, '{"model":"owner-choice"}');
+    if (hooks) await changeHookSettings(other, 'install', { env: f.env });
+    const result = await changeHookSettings(other, 'uninstall', { env: f.env });
+    assert.equal(result.changed, hooks);
+    assert.deepEqual([result.extraction.state, result.extraction.changed, result.extraction.settings], ['active', false, record.capabilities.extraction.settings]);
+    assert.equal(await readFile(f.file, 'utf8'), before);
+  }
+  assert.ok(await (await state()).activeExtraction(f.env));
+  const own = await changeHookSettings(record.capabilities.extraction.settings, 'uninstall', { env: f.env });
+  assert.equal(own.extraction.state, 'deactivated');
+});
 test('extract CLI dispatch is inert without activation and never opens its manual store override', async t => {
   const root = await scratchDirectory(t), manual = join(root, 'manual.json'); await writeFile(manual, 'manual-canary');
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'extract'], {

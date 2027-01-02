@@ -140,7 +140,8 @@ try {
   await access(installedBin);
 
   const dataFile = join(appDirectory, 'state with spaces', 'data.json');
-  const cliEnv = { ...process.env, SHADOWGRAPH_FILE: dataFile };
+  // The smoke's own home: uninstall-hooks changes the activation record too, never the owner's.
+  const cliEnv = { ...process.env, SHADOWGRAPH_FILE: dataFile, SHADOWGRAPH_HOME: join(appDirectory, 'shadowgraph-home') };
   const setup = JSON.parse((await runNpm(['exec', '--', 'shadowgraph', 'setup'], { cwd: appDirectory, env: cliEnv })).stdout);
   assert.equal(setup.ok, true);
   assert.equal(setup.created, true);
@@ -156,13 +157,12 @@ try {
   assert.deepEqual([hooked.changed, hooked.events], [true, ['SessionStart', 'UserPromptSubmit']]);
   // Then the delivery lifecycle with the installed binary: activate for the
   // smoke's store, deliver, deactivate (a scratch activation record).
-  const lifecycleEnv = { ...cliEnv, SHADOWGRAPH_HOME: join(appDirectory, 'shadowgraph-home') };
-  const deliver = () => execFileSync(process.execPath, [installedCli, 'deliver', '--hook'], { cwd: appDirectory, env: lifecycleEnv, input: JSON.stringify({ hook_event_name: 'SessionStart' }), encoding: 'utf8' });
+  const deliver = () => execFileSync(process.execPath, [installedCli, 'deliver', '--hook'], { cwd: appDirectory, env: cliEnv, input: JSON.stringify({ hook_event_name: 'SessionStart' }), encoding: 'utf8' });
   assert.equal(deliver(), '', 'inert before activation');
-  const activated = JSON.parse((await runInstalledCli(installedCli, ['activate', 'delivery', '--evidence', 'clean-install-smoke', '--store', dataFile, '--host-version', '0.0.0', '--settings', hookSettings], { cwd: appDirectory, env: lifecycleEnv })).stdout);
+  const activated = JSON.parse((await runInstalledCli(installedCli, ['activate', 'delivery', '--evidence', 'clean-install-smoke', '--store', dataFile, '--host-version', '0.0.0', '--settings', hookSettings], { cwd: appDirectory, env: cliEnv })).stdout);
   assert.deepEqual([activated.state, activated.record.capabilities.delivery.hooksInstalled], ['active', true]);
   assert.equal(JSON.parse(deliver()).hookSpecificOutput.hookEventName, 'SessionStart');
-  assert.equal(JSON.parse((await runInstalledCli(installedCli, ['deactivate', 'delivery'], { cwd: appDirectory, env: lifecycleEnv })).stdout).state, 'deactivated');
+  assert.equal(JSON.parse((await runInstalledCli(installedCli, ['deactivate', 'delivery'], { cwd: appDirectory, env: cliEnv })).stdout).state, 'deactivated');
   assert.equal(deliver(), '', 'inert after deactivation');
   const unhooked = JSON.parse((await runInstalledCli(installedCli, ['uninstall-hooks', '--settings', hookSettings], { cwd: appDirectory, env: cliEnv })).stdout);
   assert.deepEqual([unhooked.changed, unhooked.removed], [true, 2]);

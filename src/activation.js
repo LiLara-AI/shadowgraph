@@ -263,7 +263,11 @@ async function gitRepository(path) {
 // one the system cannot read for now (another process holding it) fails the
 // command and stays as it is.
 export const deactivateDelivery = (options) => deactivate('delivery', options);
-export async function deactivateExtraction(options = {}) {
+// `settings`: the file hooks were removed from. An extraction that belongs to
+// the setup in another settings file is not theirs to turn off.
+export async function deactivateExtraction({ settings, ...options } = {}) {
+  const extraction = settings === undefined ? null : await recordAt(options.env ?? process.env).then(({ record }) => record?.capabilities?.extraction, () => null);
+  if (extraction?.state === 'active' && typeof extraction.settings === 'string' && await canonicalPath(extraction.settings) !== settings) return { capability: 'extraction', state: 'active', changed: false, settings: extraction.settings };
   const result = await deactivate('extraction', options);
   const { waitForExtractionStop } = await import('./internal/extraction-state.js');
   // Even an already disabled record may have a worker still settling.
